@@ -2494,15 +2494,26 @@ class NoteImportRobolectricTest {
             // thread starved for the whole parse would set it
             // right after captureGate.await() and then exit in
             // finally with zero switches, while the assertions
-            // below still passed. Now the storm counts down
-            // firstSwitchDone after its first switchTo returns,
-            // and the test reads the latch the instant
-            // importKeepZip returns, before stop is set — so a
-            // switch that only happens after the parse cannot
-            // satisfy the check. A switchTo takes tens of
-            // milliseconds, so any switch completing in the
-            // microseconds between the return and the read must
-            // have begun during parsing.
+            // below still passed. The storm now counts down
+            // firstSwitchDone after its first switchTo returns.
+            // Fix round 4 (Codex R4-F1): sampling that latch
+            // after importKeepZip returns is not exact — the
+            // return is after BOTH parsing and the write phase,
+            // so a first switch landing in the write phase could
+            // satisfy the check while the parse ran un-hammered.
+            // The latch is now sampled inside the FIRST
+            // onProgress callback instead: importKeepZip passes
+            // onProgress straight through to importNotes, whose
+            // write loop only starts after KeepTakeoutParser.parse
+            // has returned — so the first callback fires at the
+            // parse→write boundary, and a switch completed before
+            // that read must have happened during parsing (a
+            // switchTo takes tens of milliseconds; the read sits
+            // at the boundary, microseconds after parsing ends).
+            // If the storm was starved for the whole parse, the
+            // latch is still up at the first callback and the
+            // guard below fails loudly instead of passing
+            // vacuously.
             val captureGate = CountDownLatch(1)
             val firstSwitchDone = CountDownLatch(1)
             val stormError = AtomicReference<Throwable>(null)
@@ -2521,12 +2532,21 @@ class NoteImportRobolectricTest {
             }
             // A switch must have completed DURING parsing: without
             // it the parse ran un-hammered and the assertions below
-            // would pass vacuously.
+            // would pass vacuously. Sampled at the first progress
+            // callback — the parse→write boundary — not after the
+            // return, so a write-phase switch cannot satisfy it.
+            val sampledAtBoundary = AtomicBoolean(false)
             var switchDoneDuringParse = false
             val outcome = try {
-                val o = repo.importKeepZip(zip, onCaptured = { captureGate.countDown() })
-                switchDoneDuringParse = firstSwitchDone.count == 0L
-                o
+                repo.importKeepZip(
+                    zip,
+                    onProgress = { _, _ ->
+                        if (sampledAtBoundary.compareAndSet(false, true)) {
+                            switchDoneDuringParse = firstSwitchDone.count == 0L
+                        }
+                    },
+                    onCaptured = { captureGate.countDown() },
+                )
             } finally {
                 stop.set(true)
                 storm.join(10_000)
