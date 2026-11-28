@@ -2489,29 +2489,52 @@ class NoteImportRobolectricTest {
             // parsing, so the parse would run un-hammered and a
             // regression to capture-after-parse would pass
             // silently. Every assertion below is unchanged.
-            val captureGate = java.util.concurrent.CountDownLatch(1)
-            val stormStarted = AtomicBoolean(false)
+            // Fix round 3 (Codex R3-F1): stormStarted only proved
+            // the storm thread STARTED, not that it switched — a
+            // thread starved for the whole parse would set it
+            // right after captureGate.await() and then exit in
+            // finally with zero switches, while the assertions
+            // below still passed. Now the storm counts down
+            // firstSwitchDone after its first switchTo returns,
+            // and the test reads the latch the instant
+            // importKeepZip returns, before stop is set — so a
+            // switch that only happens after the parse cannot
+            // satisfy the check. A switchTo takes tens of
+            // milliseconds, so any switch completing in the
+            // microseconds between the return and the read must
+            // have begun during parsing.
+            val captureGate = CountDownLatch(1)
+            val firstSwitchDone = CountDownLatch(1)
+            val stormError = AtomicReference<Throwable>(null)
             val storm = thread {
-                captureGate.await()
-                stormStarted.set(true)
-                var toOther = true
-                while (!stop.get()) {
-                    provider.switchTo(if (toOther) otherId else startId)
-                    toOther = !toOther
+                try {
+                    captureGate.await()
+                    var toOther = true
+                    while (!stop.get()) {
+                        provider.switchTo(if (toOther) otherId else startId)
+                        if (toOther) firstSwitchDone.countDown()
+                        toOther = !toOther
+                    }
+                } catch (t: Throwable) {
+                    stormError.set(t)
                 }
             }
+            // A switch must have completed DURING parsing: without
+            // it the parse ran un-hammered and the assertions below
+            // would pass vacuously.
+            var switchDoneDuringParse = false
             val outcome = try {
-                repo.importKeepZip(zip, onCaptured = { captureGate.countDown() })
+                val o = repo.importKeepZip(zip, onCaptured = { captureGate.countDown() })
+                switchDoneDuringParse = firstSwitchDone.count == 0L
+                o
             } finally {
                 stop.set(true)
                 storm.join(10_000)
             }
-            // The storm must have started: if the hook never fired,
-            // the parse ran un-hammered and the assertions below
-            // would pass vacuously.
             assertTrue(
-                "storm never started — the capture hook did not fire",
-                stormStarted.get(),
+                "Storm thread did not complete a switch during parsing" +
+                    (stormError.get()?.let { ": ${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+                switchDoneDuringParse,
             )
             assertEquals(10, outcome.report.imported)
             assertEquals(0, outcome.report.failed)
