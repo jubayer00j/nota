@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
@@ -2339,19 +2340,81 @@ class NoteImportRobolectricTest {
                 )
             }
             val stop = AtomicBoolean(false)
-            val storm = thread {
-                var toOther = true
-                while (!stop.get()) {
-                    provider.switchTo(if (toOther) otherId else startId)
-                    toOther = !toOther
+            // PR #65 (flake-hardening): the storm starts from the
+            // engine's first progress callback, NOT before the call.
+            // The callback fires per note from inside the write
+            // loop — strictly after importNotes has captured the
+            // starting database (the capture opens the run's
+            // dedicated handle, before any note is written).
+            // Starting the storm before the call let it flip
+            // provider.current ahead of that capture — the
+            // withContext(Dispatchers.IO) hop sits between the call
+            // and the capture — so the run legitimately "started"
+            // in the other account and landed all 30 notes there:
+            // AssertionError expected:<0> but was:<30> at the
+            // other-account check below (PR #64 gate attempt 1).
+            // The product guarantee — capture at run start, the
+            // whole run lands in the captured account — held in
+            // every flake; the race was this test's scheduling.
+            // Starting on first progress keeps the hammering (the
+            // remaining notes and the run-end finish are all
+            // written under the storm) and every assertion below is
+            // unchanged, while the starting account is now
+            // deterministic.
+            // Fix round 2 (Codex R2-F1): launching the storm is
+            // not enough — the first callback only STARTS the
+            // thread, and the 30-note import is milliseconds, so
+            // a starved storm thread could finish with zero
+            // switches and the assertions below would pass
+            // vacuously. The first callback therefore WAITS here,
+            // on the import's write-loop thread, until the storm
+            // has completed one switch: the run cannot proceed
+            // past the first note until a switch has happened
+            // mid-run. The wait is safe — the write loop holds no
+            // lock (the run writes on its dedicated handle, and
+            // switchTo only ever closes the live instance) — and
+            // it is bounded: a 30 s timeout records a failure
+            // instead of hanging, asserted loudly below. A
+            // timeout is a test-infrastructure failure, distinct
+            // from a product failure.
+            val firstSwitchDone = CountDownLatch(1)
+            val stormError = AtomicReference<Throwable>(null)
+            val switchTimedOut = AtomicBoolean(false)
+            val stormStarted = AtomicBoolean(false)
+            var storm: Thread? = null
+            val startStorm = {
+                if (stormStarted.compareAndSet(false, true)) {
+                    storm = thread {
+                        var toOther = true
+                        try {
+                            while (!stop.get()) {
+                                provider.switchTo(if (toOther) otherId else startId)
+                                if (toOther) firstSwitchDone.countDown()
+                                toOther = !toOther
+                            }
+                        } catch (t: Throwable) {
+                            stormError.set(t)
+                        }
+                    }
+                    if (!firstSwitchDone.await(30, TimeUnit.SECONDS)) {
+                        switchTimedOut.set(true)
+                    }
                 }
             }
             val result = try {
-                repo.importNotes(notes)
+                repo.importNotes(notes) { _, _ -> startStorm() }
             } finally {
                 stop.set(true)
-                storm.join(10_000)
+                storm?.join(10_000)
             }
+            // At least one switch must have completed mid-run:
+            // without it the run was never actually hammered and
+            // the assertions below prove nothing.
+            assertFalse(
+                "Storm thread did not complete a switch within 30s of the first progress callback" +
+                    (stormError.get()?.let { ": ${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+                switchTimedOut.get(),
+            )
             assertEquals(30, result.report.imported)
             assertEquals(0, result.report.failed)
             // Nothing leaked into the account switched to mid-run.
@@ -2403,19 +2466,107 @@ class NoteImportRobolectricTest {
             }
             val zip = zipOf(entries)
             val stop = AtomicBoolean(false)
+            // PR #65 fix round 1 (Codex R1-F1): the storm's first
+            // flip is gated on the capture itself, not on timing.
+            // The round-1 latch was released immediately BEFORE the
+            // call — countDown only starts the storm thread, so a
+            // descheduled test thread could let the storm complete
+            // a flip before importKeepZip's entry capture; the old
+            // comment's reasoning ("a flip is a whole switchTo, so
+            // the storm cannot complete one before the capture")
+            // assumed the test thread wins that race, which nothing
+            // guarantees. Now the storm awaits a latch released by
+            // importKeepZip's onCaptured hook, invoked synchronously
+            // immediately after the capture, in program order on
+            // the import thread and before parsing starts — so the
+            // first flip is strictly after the capture by
+            // construction (capture -> hook -> latch -> flip is a
+            // happens-before chain), and the storm is still fully
+            // live for the whole parse window this test exists to
+            // hammer. Gating on the first onProgress callback (as
+            // the main storm test does) would NOT work here:
+            // progress first fires in the write loop, after
+            // parsing, so the parse would run un-hammered and a
+            // regression to capture-after-parse would pass
+            // silently. Every assertion below is unchanged.
+            // Fix round 3 (Codex R3-F1): stormStarted only proved
+            // the storm thread STARTED, not that it switched — a
+            // thread starved for the whole parse would set it
+            // right after captureGate.await() and then exit in
+            // finally with zero switches, while the assertions
+            // below still passed. The storm now counts down
+            // firstSwitchDone after its first switchTo returns.
+            // Fix round 4 (Codex R4-F1): sampling that latch
+            // after importKeepZip returns is not exact — the
+            // return is after BOTH parsing and the write phase,
+            // so a first switch landing in the write phase could
+            // satisfy the check while the parse ran un-hammered.
+            // The latch is now sampled inside the FIRST
+            // onProgress callback instead: importKeepZip passes
+            // onProgress straight through to importNotes, whose
+            // write loop only starts after KeepTakeoutParser.parse
+            // has returned — so the first callback fires at the
+            // parse→write boundary, and a switch completed before
+            // that read must have happened during parsing (a
+            // switchTo takes tens of milliseconds; the read sits
+            // at the boundary, microseconds after parsing ends).
+            // If the storm was starved for the whole parse, the
+            // latch is still up at the first callback and the
+            // guard below fails loudly instead of passing
+            // vacuously.
+            // Fix round 5 (Codex R5-F1): sampling in the first
+            // onProgress callback is still not exact — between
+            // parser return and that callback, importNotes opens
+            // its dedicated handle and seeds folder/dedupe
+            // metadata, and a first switch completing inside that
+            // setup window could satisfy the check while the parse
+            // ran un-hammered. The latch is now sampled in
+            // importKeepZip's onParsed hook, invoked synchronously
+            // immediately after KeepTakeoutParser.parse returns
+            // and before importNotes is called — so a switch
+            // completed before that read must have happened during
+            // parsing (a switchTo takes tens of milliseconds; the
+            // read sits at parser return, before any post-parse
+            // work begins). The onProgress argument is gone: the
+            // proof comes from the hook alone.
+            val captureGate = CountDownLatch(1)
+            val firstSwitchDone = CountDownLatch(1)
+            val stormError = AtomicReference<Throwable>(null)
             val storm = thread {
-                var toOther = true
-                while (!stop.get()) {
-                    provider.switchTo(if (toOther) otherId else startId)
-                    toOther = !toOther
+                try {
+                    captureGate.await()
+                    var toOther = true
+                    while (!stop.get()) {
+                        provider.switchTo(if (toOther) otherId else startId)
+                        if (toOther) firstSwitchDone.countDown()
+                        toOther = !toOther
+                    }
+                } catch (t: Throwable) {
+                    stormError.set(t)
                 }
             }
+            // A switch must have completed DURING parsing: without
+            // it the parse ran un-hammered and the assertions below
+            // would pass vacuously. Sampled in the onParsed hook —
+            // at parser return, before importNotes — not in a
+            // progress callback, so no post-parse window can
+            // satisfy it.
+            var switchDoneDuringParse = false
             val outcome = try {
-                repo.importKeepZip(zip)
+                repo.importKeepZip(
+                    zip,
+                    onCaptured = { captureGate.countDown() },
+                    onParsed = { switchDoneDuringParse = firstSwitchDone.count == 0L },
+                )
             } finally {
                 stop.set(true)
                 storm.join(10_000)
             }
+            assertTrue(
+                "Storm thread did not complete a switch during parsing" +
+                    (stormError.get()?.let { ": ${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+                switchDoneDuringParse,
+            )
             assertEquals(10, outcome.report.imported)
             assertEquals(0, outcome.report.failed)
             // Nothing leaked into the account switched to mid-parse.
