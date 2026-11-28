@@ -2430,38 +2430,53 @@ class NoteImportRobolectricTest {
             }
             val zip = zipOf(entries)
             val stop = AtomicBoolean(false)
-            // PR #65 (flake-hardening): the storm's first flip is
-            // gated on a latch released immediately before the
-            // call. The capture this test guards is importKeepZip's
-            // FIRST statement (provider.current, read synchronously
-            // at entry), and a flip is a whole switchTo — build and
-            // publish a database instance, close the previous one —
-            // so with the gate the storm cannot complete a flip
-            // before the capture has read the starting instance.
-            // Ungated, the storm thread only had to win the
-            // thread-start race against that single read — the same
-            // scheduling flaw that flaked
-            // importSurvivesRapidAccountSwitchesMidRun, whose
-            // capture sits behind a dispatcher hop. The storm is
-            // fully live for the whole parse (the window this test
-            // exists to hammer), and every assertion below is
-            // unchanged.
-            val stormGate = java.util.concurrent.CountDownLatch(1)
+            // PR #65 fix round 1 (Codex R1-F1): the storm's first
+            // flip is gated on the capture itself, not on timing.
+            // The round-1 latch was released immediately BEFORE the
+            // call — countDown only starts the storm thread, so a
+            // descheduled test thread could let the storm complete
+            // a flip before importKeepZip's entry capture; the old
+            // comment's reasoning ("a flip is a whole switchTo, so
+            // the storm cannot complete one before the capture")
+            // assumed the test thread wins that race, which nothing
+            // guarantees. Now the storm awaits a latch released by
+            // importKeepZip's onCaptured hook, invoked synchronously
+            // immediately after the capture, in program order on
+            // the import thread and before parsing starts — so the
+            // first flip is strictly after the capture by
+            // construction (capture -> hook -> latch -> flip is a
+            // happens-before chain), and the storm is still fully
+            // live for the whole parse window this test exists to
+            // hammer. Gating on the first onProgress callback (as
+            // the main storm test does) would NOT work here:
+            // progress first fires in the write loop, after
+            // parsing, so the parse would run un-hammered and a
+            // regression to capture-after-parse would pass
+            // silently. Every assertion below is unchanged.
+            val captureGate = java.util.concurrent.CountDownLatch(1)
+            val stormStarted = AtomicBoolean(false)
             val storm = thread {
-                stormGate.await()
+                captureGate.await()
+                stormStarted.set(true)
                 var toOther = true
                 while (!stop.get()) {
                     provider.switchTo(if (toOther) otherId else startId)
                     toOther = !toOther
                 }
             }
-            stormGate.countDown()
             val outcome = try {
-                repo.importKeepZip(zip)
+                repo.importKeepZip(zip, onCaptured = { captureGate.countDown() })
             } finally {
                 stop.set(true)
                 storm.join(10_000)
             }
+            // The storm must have started: if the hook never fired,
+            // the parse ran un-hammered and the assertions below
+            // would pass vacuously.
+            assertTrue(
+                "storm never started — the capture hook did not fire",
+                stormStarted.get(),
+            )
             assertEquals(10, outcome.report.imported)
             assertEquals(0, outcome.report.failed)
             // Nothing leaked into the account switched to mid-parse.

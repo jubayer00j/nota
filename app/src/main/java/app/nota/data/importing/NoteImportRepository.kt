@@ -158,6 +158,16 @@ class NoteImportRepository(
     suspend fun importKeepZip(
         zipFile: File,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
+        // Test-observability hook (PR #65 fix round 1, Codex R1-F1):
+        // invoked synchronously immediately after the account
+        // capture below, before parsing starts. A test that must
+        // hammer account switches during parsing gates its storm
+        // on this — the callback can only fire after the capture
+        // has executed, in program order on this thread, so a
+        // storm started from it can never flip before the capture.
+        // Null by default: no production caller passes one, and
+        // the import's behaviour is unchanged when it is null.
+        onCaptured: (() -> Unit)? = null,
     ): ImportOutcome {
         // Capture the target account BEFORE parsing (Codex R18-F1):
         // parsing a big Takeout takes a while, and a switch during
@@ -171,6 +181,7 @@ class NoteImportRepository(
         // call ever touches it, so the R8-F1 closed-handle race
         // cannot reappear.
         val targetDb = provider.current
+        onCaptured?.invoke()
         val stagingDir = File(context.cacheDir, "import-keep-${UUID.randomUUID()}")
         return try {
             val parse = KeepTakeoutParser.parse(zipFile, stagingDir)
