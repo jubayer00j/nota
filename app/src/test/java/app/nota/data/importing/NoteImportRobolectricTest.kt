@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
@@ -2360,16 +2361,43 @@ class NoteImportRobolectricTest {
             // written under the storm) and every assertion below is
             // unchanged, while the starting account is now
             // deterministic.
+            // Fix round 2 (Codex R2-F1): launching the storm is
+            // not enough — the first callback only STARTS the
+            // thread, and the 30-note import is milliseconds, so
+            // a starved storm thread could finish with zero
+            // switches and the assertions below would pass
+            // vacuously. The first callback therefore WAITS here,
+            // on the import's write-loop thread, until the storm
+            // has completed one switch: the run cannot proceed
+            // past the first note until a switch has happened
+            // mid-run. The wait is safe — the write loop holds no
+            // lock (the run writes on its dedicated handle, and
+            // switchTo only ever closes the live instance) — and
+            // it is bounded: a 30 s timeout records a failure
+            // instead of hanging, asserted loudly below. A
+            // timeout is a test-infrastructure failure, distinct
+            // from a product failure.
+            val firstSwitchDone = CountDownLatch(1)
+            val stormError = AtomicReference<Throwable>(null)
+            val switchTimedOut = AtomicBoolean(false)
             val stormStarted = AtomicBoolean(false)
             var storm: Thread? = null
             val startStorm = {
                 if (stormStarted.compareAndSet(false, true)) {
                     storm = thread {
                         var toOther = true
-                        while (!stop.get()) {
-                            provider.switchTo(if (toOther) otherId else startId)
-                            toOther = !toOther
+                        try {
+                            while (!stop.get()) {
+                                provider.switchTo(if (toOther) otherId else startId)
+                                if (toOther) firstSwitchDone.countDown()
+                                toOther = !toOther
+                            }
+                        } catch (t: Throwable) {
+                            stormError.set(t)
                         }
+                    }
+                    if (!firstSwitchDone.await(30, TimeUnit.SECONDS)) {
+                        switchTimedOut.set(true)
                     }
                 }
             }
@@ -2379,6 +2407,14 @@ class NoteImportRobolectricTest {
                 stop.set(true)
                 storm?.join(10_000)
             }
+            // At least one switch must have completed mid-run:
+            // without it the run was never actually hammered and
+            // the assertions below prove nothing.
+            assertFalse(
+                "Storm thread did not complete a switch within 30s of the first progress callback" +
+                    (stormError.get()?.let { ": ${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+                switchTimedOut.get(),
+            )
             assertEquals(30, result.report.imported)
             assertEquals(0, result.report.failed)
             // Nothing leaked into the account switched to mid-run.
