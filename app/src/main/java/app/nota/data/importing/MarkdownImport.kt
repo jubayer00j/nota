@@ -2017,7 +2017,22 @@ object MarkdownImporter {
             return ws >= 2 && i < end
         }
 
-        var idx = 0
+        // (Importer-residuals fix round 1, Codex R1-F1): when there
+        // is no front matter, the scan starts at bodyStart — past a
+        // leading BOM. The converter strips the BOM before parsing
+        // (markdownFileToImportedNote removes the "\uFEFF" prefix),
+        // so the BOM char is never body text; starting the scan at 0
+        // left the first line's H1-exclusion predicate
+        // (idx >= bodyStart) false for a BOM-prefixed consumed H1,
+        // so the title was counted twice — the exact double-count
+        // item 1 closed, reappearing for BOM-prefixed files. With
+        // front matter the scan still starts at 0: the BOM line is
+        // front matter, and the H1 line starts exactly at bodyStart,
+        // so the predicate already holds there. .txt files keep the
+        // scan at 0 — PlainTextCodec does not strip the BOM, so its
+        // bytes are real body bytes there. With no BOM, bodyStart is
+        // 0 and nothing changes.
+        var idx = if (!isTxt && fmEndLine < 0) bodyStart else 0
         var lineNo = 0
         // (Codex R44-F1): lone CRs seen so far — a lone CR is a line
         // break too (the converter normalises \r\n? to \n), so the

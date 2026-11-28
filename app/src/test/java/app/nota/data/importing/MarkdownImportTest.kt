@@ -1226,13 +1226,15 @@ class MarkdownImportTest {
         // parsing, so its 3 bytes are never body bytes. (A fix
         // that merely skipped the H1 line but left the BOM counted
         // would show up here as a 3-byte gap.)
+        // Both inputs share the file name so the title bound is
+        // identical — the only difference is the BOM itself.
         val bomNote = MarkdownFileInput(
             "bom.md", "bom.md",
             "\uFEFFhello\n\nworld & <friends>",
             1_700_000_000_000L,
         )
         val twin = MarkdownFileInput(
-            "twin.md", "twin.md",
+            "bom.md", "bom.md",
             "hello\n\nworld & <friends>",
             1_700_000_000_000L,
         )
