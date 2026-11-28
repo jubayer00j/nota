@@ -2514,6 +2514,21 @@ class NoteImportRobolectricTest {
             // latch is still up at the first callback and the
             // guard below fails loudly instead of passing
             // vacuously.
+            // Fix round 5 (Codex R5-F1): sampling in the first
+            // onProgress callback is still not exact — between
+            // parser return and that callback, importNotes opens
+            // its dedicated handle and seeds folder/dedupe
+            // metadata, and a first switch completing inside that
+            // setup window could satisfy the check while the parse
+            // ran un-hammered. The latch is now sampled in
+            // importKeepZip's onParsed hook, invoked synchronously
+            // immediately after KeepTakeoutParser.parse returns
+            // and before importNotes is called — so a switch
+            // completed before that read must have happened during
+            // parsing (a switchTo takes tens of milliseconds; the
+            // read sits at parser return, before any post-parse
+            // work begins). The onProgress argument is gone: the
+            // proof comes from the hook alone.
             val captureGate = CountDownLatch(1)
             val firstSwitchDone = CountDownLatch(1)
             val stormError = AtomicReference<Throwable>(null)
@@ -2532,20 +2547,16 @@ class NoteImportRobolectricTest {
             }
             // A switch must have completed DURING parsing: without
             // it the parse ran un-hammered and the assertions below
-            // would pass vacuously. Sampled at the first progress
-            // callback — the parse→write boundary — not after the
-            // return, so a write-phase switch cannot satisfy it.
-            val sampledAtBoundary = AtomicBoolean(false)
+            // would pass vacuously. Sampled in the onParsed hook —
+            // at parser return, before importNotes — not in a
+            // progress callback, so no post-parse window can
+            // satisfy it.
             var switchDoneDuringParse = false
             val outcome = try {
                 repo.importKeepZip(
                     zip,
-                    onProgress = { _, _ ->
-                        if (sampledAtBoundary.compareAndSet(false, true)) {
-                            switchDoneDuringParse = firstSwitchDone.count == 0L
-                        }
-                    },
                     onCaptured = { captureGate.countDown() },
+                    onParsed = { switchDoneDuringParse = firstSwitchDone.count == 0L },
                 )
             } finally {
                 stop.set(true)
