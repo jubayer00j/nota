@@ -1050,10 +1050,11 @@ class MarkdownImportTest {
         // TITLE alone passes the ~1 MB per-note bound is refused
         // before conversion, while a 900K-char title still imports.
         // Front-matter titles are the exact-count case (their lines
-        // are not body text); H1 titles are double-counted by the
-        // estimator (title bound + body bytes), so the H1 assertions
-        // below only pin the direction, not the exact value — see
-        // the fix-22 notes.
+        // are not body text); a consumed H1 title is counted once
+        // (title bound only — the consumed line leaves the body
+        // terms; the fix-22 double-count, closed by the
+        // importer-residuals bundle), so the H1 assertions below
+        // pin the direction with room to spare either way.
         val hugeH1 = MarkdownFileInput(
             "huge.md", "huge.md", "# " + "T".repeat(1_000_000) + "\n\nx",
             1_700_000_000_000L,
@@ -1106,6 +1107,166 @@ class MarkdownImportTest {
         assertEquals(
             listOf(SkippedImportFile("huge-fm.md", ImportCaps.NOTE_TOO_LARGE_REASON)),
             refused.skippedFiles,
+        )
+    }
+
+    @Test
+    fun consumedH1TitleIsCountedOnceByEstimator() {
+        // Importer-residuals item 1 (the fix-22 flag, closed): the
+        // estimator used to count a consumed H1 title TWICE — the
+        // H1 line's bytes stayed in the body scan while the title
+        // bound counted them again — so this legal note (~600K-char
+        // H1 title + ~100K-char body, true row ~700K bytes)
+        // estimated ~1.3M bytes and was refused by the per-note
+        // precheck. The H1 line is now excluded from the body terms
+        // exactly when the H1 is the consumed title, mirroring
+        // walk 4, which drops the line from the rendered body.
+        val h1Note = MarkdownFileInput(
+            "big-h1.md", "big-h1.md",
+            "# " + "T".repeat(600_000) + "\n\n" + "x".repeat(100_000),
+            1_700_000_000_000L,
+        )
+        val estimate = MarkdownImporter.estimateConvertedNoteBytes(h1Note)
+        assertTrue(estimate <= ImportCaps.MAX_NOTE_CONTENT_BYTES)
+        // End to end: the note passes the precheck and imports —
+        // and the estimate still bounds the true converted size
+        // (the estimator's soundness invariant: never under-count).
+        val result = MarkdownImporter.parseMarkdownFile(h1Note, null)
+        assertEquals(1, result.notes.size)
+        assertEquals(600_000, result.notes[0].title.length)
+        val trueBytes = result.notes[0].title.toByteArray(Charsets.UTF_8).size +
+            result.notes[0].contentHtml.toByteArray(Charsets.UTF_8).size
+        assertTrue(estimate >= trueBytes.toLong())
+    }
+
+    @Test
+    fun h1WithFrontMatterTitleStillCountsAsBody() {
+        // Control for the item-1 fix: when front matter provides
+        // the title, the H1 is NOT consumed — it renders as a body
+        // heading, so its bytes are real body bytes and must stay
+        // counted. 600K of H1 + 500K of body is genuinely over the
+        // per-note cap and is refused. (A fix that excluded the H1
+        // whenever one is present, front matter or not, would let
+        // this through.)
+        val note = MarkdownFileInput(
+            "fm-h1.md", "fm-h1.md",
+            "---\ntitle: Front\n---\n# " + "T".repeat(600_000) + "\n\n" + "x".repeat(500_000),
+            1_700_000_000_000L,
+        )
+        assertTrue(
+            MarkdownImporter.estimateConvertedNoteBytes(note) >
+                ImportCaps.MAX_NOTE_CONTENT_BYTES,
+        )
+        val result = MarkdownImporter.parseMarkdownFile(note, null)
+        assertEquals(0, result.notes.size)
+        assertEquals(
+            listOf(SkippedImportFile("fm-h1.md", ImportCaps.NOTE_TOO_LARGE_REASON)),
+            result.skippedFiles,
+        )
+    }
+
+    @Test
+    fun overCapNoteWithConsumedH1IsStillRefused() {
+        // Control for the item-1 fix: the exclusion must not become
+        // a hole — a note whose TRUE size is over the cap (600K
+        // consumed-H1 title + 500K body ≈ 1.1M bytes) is still
+        // refused by the precheck.
+        val note = MarkdownFileInput(
+            "over-h1.md", "over-h1.md",
+            "# " + "T".repeat(600_000) + "\n\n" + "x".repeat(500_000),
+            1_700_000_000_000L,
+        )
+        assertTrue(
+            MarkdownImporter.estimateConvertedNoteBytes(note) >
+                ImportCaps.MAX_NOTE_CONTENT_BYTES,
+        )
+        val result = MarkdownImporter.parseMarkdownFile(note, null)
+        assertEquals(0, result.notes.size)
+        assertEquals(
+            listOf(SkippedImportFile("over-h1.md", ImportCaps.NOTE_TOO_LARGE_REASON)),
+            result.skippedFiles,
+        )
+    }
+
+    @Test
+    fun bomPrefixedConsumedH1TitleIsCountedOnceByEstimator() {
+        // Importer-residuals fix round 1 (Codex R1-F1): the item-1
+        // H1 exclusion failed for BOM-prefixed files — bodyStart is
+        // 1 with a BOM, but the line scan started at idx 0, so the
+        // first line's exclusion predicate (idx >= bodyStart) was
+        // false and the H1 line's bytes stayed in the body terms
+        // while the title bound counted them again. The same legal
+        // note as the item-1 headline (~600K-char H1 title +
+        // ~100K-char body, true row ~700K bytes) estimated ~1.3M
+        // bytes and was refused by the per-note precheck. The scan
+        // now starts past the BOM the converter strips, so the
+        // BOM-prefixed note estimates exactly like its no-BOM twin.
+        val bomNote = MarkdownFileInput(
+            "bom-h1.md", "bom-h1.md",
+            "\uFEFF# " + "T".repeat(600_000) + "\n\n" + "x".repeat(100_000),
+            1_700_000_000_000L,
+        )
+        val estimate = MarkdownImporter.estimateConvertedNoteBytes(bomNote)
+        assertTrue(estimate <= ImportCaps.MAX_NOTE_CONTENT_BYTES)
+        // End to end: the note passes the precheck and imports —
+        // and the estimate still bounds the true converted size.
+        val result = MarkdownImporter.parseMarkdownFile(bomNote, null)
+        assertEquals(1, result.notes.size)
+        assertEquals(600_000, result.notes[0].title.length)
+        val trueBytes = result.notes[0].title.toByteArray(Charsets.UTF_8).size +
+            result.notes[0].contentHtml.toByteArray(Charsets.UTF_8).size
+        assertTrue(estimate >= trueBytes.toLong())
+    }
+
+    @Test
+    fun bomNoteWithoutH1IsEstimatedLikeItsNoBomTwin() {
+        // Control for the R1-F1 fix: a BOM-prefixed note with no
+        // consumed H1 must estimate EXACTLY like the same text
+        // without the BOM — the converter strips the BOM before
+        // parsing, so its 3 bytes are never body bytes. (A fix
+        // that merely skipped the H1 line but left the BOM counted
+        // would show up here as a 3-byte gap.)
+        // Both inputs share the file name so the title bound is
+        // identical — the only difference is the BOM itself.
+        val bomNote = MarkdownFileInput(
+            "bom.md", "bom.md",
+            "\uFEFFhello\n\nworld & <friends>",
+            1_700_000_000_000L,
+        )
+        val twin = MarkdownFileInput(
+            "bom.md", "bom.md",
+            "hello\n\nworld & <friends>",
+            1_700_000_000_000L,
+        )
+        assertEquals(
+            MarkdownImporter.estimateConvertedNoteBytes(twin),
+            MarkdownImporter.estimateConvertedNoteBytes(bomNote),
+        )
+    }
+
+    @Test
+    fun bomWithFrontMatterTitleH1StillCountsAsBody() {
+        // Control for the R1-F1 fix: with a BOM AND a front-matter
+        // title, the H1 is NOT consumed — it renders as a body
+        // heading, so its bytes are real body bytes and must stay
+        // counted. 600K of H1 + 500K of body is genuinely over the
+        // per-note cap and is refused. (A fix that excluded the H1
+        // whenever one follows a BOM, front matter or not, would
+        // let this through.)
+        val note = MarkdownFileInput(
+            "bom-fm-h1.md", "bom-fm-h1.md",
+            "\uFEFF---\ntitle: Front\n---\n# " + "T".repeat(600_000) + "\n\n" + "x".repeat(500_000),
+            1_700_000_000_000L,
+        )
+        assertTrue(
+            MarkdownImporter.estimateConvertedNoteBytes(note) >
+                ImportCaps.MAX_NOTE_CONTENT_BYTES,
+        )
+        val result = MarkdownImporter.parseMarkdownFile(note, null)
+        assertEquals(0, result.notes.size)
+        assertEquals(
+            listOf(SkippedImportFile("bom-fm-h1.md", ImportCaps.NOTE_TOO_LARGE_REASON)),
+            result.skippedFiles,
         )
     }
 

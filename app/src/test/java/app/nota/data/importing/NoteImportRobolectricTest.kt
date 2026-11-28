@@ -1993,6 +1993,88 @@ class NoteImportRobolectricTest {
     }
 
     @Test
+    fun zipSelectionTrimDropsImageCountsOfTrimmedNotes() = runBlocking {
+        // Importer-residuals item 2 (the fix-57 follow-up): on the
+        // ZIP path, merge-time enforceContentBudget dropped tail
+        // notes past the aggregate budget but kept their
+        // imagesUnresolved counts in the run report — the loose
+        // path withholds a refused note's counts via its pre-absorb
+        // check, so the two paths disagreed. The trim now subtracts
+        // a dropped note's report counters the way it already
+        // subtracts its retained text.
+        // Two ZIPs of ten ~900K-char notes each merge to ~18M
+        // chars — past the 16M aggregate budget — so the merge
+        // trims the second archive's tail (b-8, b-9). The FIRST
+        // note carries one unresolved reference (retained: its
+        // count must survive); the LAST carries three (trimmed:
+        // its counts must go with it).
+        val stack = newStack()
+        fun bigNote(title: String, extra: String = "") =
+            "# $title\n\n" + "x".repeat(900_000) + extra
+        val zipA = zipOf(
+            (0 until 10).associate { i ->
+                "a-$i.md" to bigNote(
+                    "A$i",
+                    if (i == 0) "\n\n![kept](missing-a.png)" else "",
+                )
+            },
+        )
+        val zipB = zipOf(
+            (0 until 10).associate { i ->
+                "b-$i.md" to bigNote(
+                    "B$i",
+                    if (i == 9) {
+                        "\n\n![gone1](missing-1.png)" +
+                            "\n\n![gone2](missing-2.png)" +
+                            "\n\n![gone3](missing-3.png)"
+                    } else {
+                        ""
+                    },
+                )
+            },
+        )
+        val staged = listOf(
+            StagedImportFile("a.zip", zipA, 1_700_000_000_000L),
+            StagedImportFile("b.zip", zipB, 1_700_000_001_000L),
+        )
+        val outcome = stack.repo.importMarkdownSelection(staged)
+        assertEquals(18, outcome.report.imported)
+        assertEquals(0, outcome.report.failed)
+        assertEquals(
+            listOf(
+                SkippedImportFile("b-8.md", ImportCaps.AGGREGATE_TEXT_BUDGET_REASON),
+                SkippedImportFile("b-9.md", ImportCaps.AGGREGATE_TEXT_BUDGET_REASON),
+            ),
+            outcome.parse.skippedFiles,
+        )
+        // Only the retained note's reference is reported.
+        assertEquals(1, outcome.parse.imagesUnresolved)
+        assertEquals(1, outcome.toSummary().imagesUnresolved)
+        assertEquals(18, stack.db.noteDao().getAll().size)
+    }
+
+    @Test
+    fun untrimmedZipSelectionKeepsImageCounts() = runBlocking {
+        // Control for the item-2 fix: with no trim, a ZIP's
+        // unresolved counts are reported in full — the subtraction
+        // only touches dropped notes.
+        val stack = newStack()
+        val zip = zipOf(
+            linkedMapOf(
+                "one.md" to "# One\n\n![a](missing-1.png)\n\n![b](missing-2.png)",
+                "two.md" to "# Two\n\nplain body",
+            ),
+        )
+        val outcome = stack.repo.importMarkdownSelection(
+            listOf(StagedImportFile("small.zip", zip, 1_700_000_000_000L)),
+        )
+        assertEquals(2, outcome.report.imported)
+        assertEquals(0, outcome.report.failed)
+        assertEquals(emptyList<SkippedImportFile>(), outcome.parse.skippedFiles)
+        assertEquals(2, outcome.parse.imagesUnresolved)
+    }
+
+    @Test
     fun importSurvivesAwayAndBackSwitchMidRun() = runBlocking {
         // R8-F1: an away-and-back switch (A→B→A) inside ONE
         // inter-note gap defeated the old pinning: dbForWrite()
@@ -4775,7 +4857,13 @@ class NoteImportRobolectricTest {
             imageBudget = budget,
         )
         assertEquals(18, outcome.report.imported) // 17 + 0 + 1
-        assertEquals(1, outcome.parse.imagesUnresolved) // big.md's ref
+        // big.md is dropped by the merge-time budget trim, and the
+        // trim subtracts a dropped note's report counters
+        // (importer-residuals item 2 — the loose path withholds a
+        // refused note's counts the same way), so its unresolved
+        // ref leaves no count behind; that its image still must
+        // not stage is pinned by the budget assertion below.
+        assertEquals(0, outcome.parse.imagesUnresolved)
         assertEquals(30L, budget.remaining()) // only s.png staged
         assertTrue(
             outcome.parse.skippedFiles.any {

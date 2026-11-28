@@ -357,9 +357,40 @@ class ImportedNote(
      *  (their basename alone collapsed two nested JSONs sharing it).
      *  Never persisted; the run key is in-memory only. */
     val sourceIdentity: String? = null,
+    /** The report counters this note's conversion contributed to
+     *  its parse result (importer-residuals item 2): set by the
+     *  converting parser, read by the merge-time trims, which
+     *  subtract them when the note is dropped so a dropped note
+     *  leaves no counts behind. Carried on the note itself — not
+     *  in a side list — so the attribution can never desync from
+     *  the note through absorb or direct list edits. */
+    var reportCounters: NoteCounters = NoteCounters(),
 )
 
 data class SkippedImportFile(val name: String, val reason: String)
+
+/**
+ * The report counters a single note's conversion contributed to an
+ * [ImportParseResult] — the unresolved image references, skipped
+ * attachments and coloured notes that belong to that note alone.
+ * A parser that converts one note at a time measures the counts
+ * for that note and sets them on the note it builds
+ * ([ImportedNote.reportCounters]); the merge-time trims then
+ * subtract exactly these when the note is dropped, so a dropped
+ * note leaves no counts behind (importer-residuals item 2 — the
+ * loose path's pre-absorb check withholds a refused note's counts
+ * the same way, which is what makes the two paths report
+ * identically). The Keep parser attributes nothing: it counts its
+ * attachments and colours in pass 2, before any note is admitted,
+ * and a Keep parse never passes through the merge-time trims
+ * (importKeepZip writes its parse directly), so no Keep note can
+ * be dropped there.
+ */
+data class NoteCounters(
+    val imagesUnresolved: Int = 0,
+    val attachmentsSkipped: Int = 0,
+    val coloredNotes: Int = 0,
+)
 
 /** What a parser made of one import source, before anything is written. */
 class ImportParseResult {
@@ -389,6 +420,13 @@ class ImportParseResult {
     var retainedTextChars: Long = 0L
         private set
 
+    /** Removes one dropped note's counters from the report totals. */
+    private fun subtractCounters(counters: NoteCounters) {
+        imagesUnresolved -= counters.imagesUnresolved
+        attachmentsSkipped -= counters.attachmentsSkipped
+        coloredNotes -= counters.coloredNotes
+    }
+
     /** UTF-16 units retained for one note: title + body + tag names. */
     private fun retainedChars(note: ImportedNote): Long =
         note.title.length.toLong() + note.contentHtml.length.toLong() +
@@ -404,7 +442,11 @@ class ImportParseResult {
      *  write fine and then break the run-end rebuild, whose
      *  `noteDao.getAll()` cannot read a row past Android's ~2 MiB
      *  CursorWindow — the UI would report failure while the note
-     *  sat in the database. */
+     *  sat in the database. A refused note never lands in [notes],
+     *  so the counts its conversion added to the totals stay (the
+     *  R49-F1 semantics: the counters report references the parse
+     *  encountered) and no trim can ever subtract them — the note
+     *  was never retained. */
     fun addNote(note: ImportedNote): Boolean {
         if (noteRowBytes(note.title, note.contentHtml) > ImportCaps.MAX_NOTE_CONTENT_BYTES) {
             skippedFiles += SkippedImportFile(
@@ -455,12 +497,19 @@ class ImportParseResult {
      *  reported in parse order, like [enforceNoteCap] does. The
      *  subtraction counts title + body + tags, like [addNote] does
      *  (Codex R19-F1, R27-F2) — subtracting bodies only would leave the
-     *  counter overstated by the dropped titles. */
+     *  counter overstated by the dropped titles. A dropped note's
+     *  report counters are subtracted too (importer-residuals
+     *  item 2): they were counted when the note was converted,
+     *  but the note never imports, so reporting its unresolved
+     *  references would overstate the run — the loose path
+     *  withholds a refused note's counts entirely, and the two
+     *  paths must report the same outcome the same way. */
     fun enforceContentBudget() {
         val dropped = mutableListOf<ImportedNote>()
         while (retainedTextChars > ImportCaps.MAX_AGGREGATE_TEXT_CHARS && notes.isNotEmpty()) {
             val note = notes.removeAt(notes.lastIndex)
             retainedTextChars -= retainedChars(note)
+            subtractCounters(note.reportCounters)
             dropped += note
         }
         for (note in dropped.asReversed()) {
@@ -492,6 +541,9 @@ class ImportParseResult {
         for (note in excess) {
             // Title + body + tags, like addNote counts them (Codex R19-F1, R27-F2).
             retainedTextChars -= retainedChars(note)
+            // A dropped note's report counters go with it, exactly
+            // as in enforceContentBudget (importer-residuals item 2).
+            subtractCounters(note.reportCounters)
             skippedFiles += SkippedImportFile(
                 note.sourceName,
                 "Import limit reached (5,000 notes per run).",

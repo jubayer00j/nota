@@ -1652,7 +1652,12 @@ object MarkdownImporter {
      *   would, so a huge body line is never mistaken for the title.
      *   Front matter is not body text (mirrors [parseFrontMatter];
      *   .txt files never have it), so its lines contribute nothing
-     *   but the title.
+     *   but the title. The consumed H1's lines contribute nothing
+     *   but the title either: the converter drops them from the
+     *   body, so counting them as body double-counted the title
+     *   (the fix-22 flag, closed by the importer-residuals bundle).
+     *   When front matter provides the title the H1 is NOT
+     *   consumed — it renders as a body heading and stays counted.
      *
      * Line count (Codex R44-F1): the converter and the pre-scan both
      * split the source into a line list, so a blank-line-heavy file
@@ -1797,8 +1802,17 @@ object MarkdownImporter {
         // ^\s*#\s+([^\n]+) on the body — exactly one '#', after any
         // leading whitespace including blank lines). The captured text
         // is trimmed (the trailing-hash strip only shortens), so its
-        // bytes bound the title.
+        // bytes bound the title. [h1LineEnd] is the end of the line
+        // the capture sits on: the line scan below excludes every
+        // line the H1 match consumes from the body terms, because
+        // walk 4 drops that text from the rendered body — counting
+        // it as body as well double-counted the title (the fix-22
+        // flag, closed by the importer-residuals bundle). The
+        // exclusion applies only in this branch — when front matter
+        // provides the title, the H1 stays in the body and its bytes
+        // are real body bytes.
         var h1TitleBytes: Long? = null
+        var h1LineEnd = -1
         if (!isTxt && fmTitleBytes == null) {
             var i = bodyStart
             while (i < text.length && (isWs(text[i]) || text[i] == '\n')) i++
@@ -1807,8 +1821,12 @@ object MarkdownImporter {
                 while (j < text.length && (isWs(text[j]) || text[j] == '\n')) j++
                 val capStart = j
                 var capEnd = text.indexOf('\n', j).let { if (it < 0) text.length else it }
+                val lineEnd = capEnd
                 while (capEnd > capStart && isWs(text[capEnd - 1])) capEnd--
-                if (capEnd > capStart) h1TitleBytes = rangeUtf8(capStart, capEnd)
+                if (capEnd > capStart) {
+                    h1TitleBytes = rangeUtf8(capStart, capEnd)
+                    h1LineEnd = lineEnd
+                }
             }
         }
 
@@ -1999,7 +2017,22 @@ object MarkdownImporter {
             return ws >= 2 && i < end
         }
 
-        var idx = 0
+        // (Importer-residuals fix round 1, Codex R1-F1): when there
+        // is no front matter, the scan starts at bodyStart — past a
+        // leading BOM. The converter strips the BOM before parsing
+        // (markdownFileToImportedNote removes the "\uFEFF" prefix),
+        // so the BOM char is never body text; starting the scan at 0
+        // left the first line's H1-exclusion predicate
+        // (idx >= bodyStart) false for a BOM-prefixed consumed H1,
+        // so the title was counted twice — the exact double-count
+        // item 1 closed, reappearing for BOM-prefixed files. With
+        // front matter the scan still starts at 0: the BOM line is
+        // front matter, and the H1 line starts exactly at bodyStart,
+        // so the predicate already holds there. .txt files keep the
+        // scan at 0 — PlainTextCodec does not strip the BOM, so its
+        // bytes are real body bytes there. With no BOM, bodyStart is
+        // 0 and nothing changes.
+        var idx = if (!isTxt && fmEndLine < 0) bodyStart else 0
         var lineNo = 0
         // (Codex R44-F1): lone CRs seen so far — a lone CR is a line
         // break too (the converter normalises \r\n? to \n), so the
@@ -2009,6 +2042,12 @@ object MarkdownImporter {
         while (idx <= text.length) {
             val end = text.indexOf('\n', idx).let { if (it < 0) text.length else it }
             val inFrontMatter = lineNo <= fmEndLine
+            // A line the consumed H1 match covers — the whitespace
+            // lead-in, the '#' line, the capture line itself: walk 4
+            // drops that text from the rendered body, so the line
+            // contributes nothing but the title bound.
+            val inConsumedH1 = h1LineEnd >= 0 && !inFrontMatter &&
+                idx >= bodyStart && idx < h1LineEnd
             // Per-line byte counts. Front-matter lines count only
             // toward the title bound.
             var lineUtf8 = 0L
@@ -2026,23 +2065,23 @@ object MarkdownImporter {
                 when (c) {
                     '&' -> {
                         lineUtf8 += 1
-                        if (!inFrontMatter) escapeExtra += 4
+                        if (!inFrontMatter && !inConsumedH1) escapeExtra += 4
                     }
                     '<' -> {
                         lineUtf8 += 1
-                        if (!inFrontMatter) escapeExtra += 3
+                        if (!inFrontMatter && !inConsumedH1) escapeExtra += 3
                     }
                     '>' -> {
                         lineUtf8 += 1
-                        if (!inFrontMatter) escapeExtra += 3
+                        if (!inFrontMatter && !inConsumedH1) escapeExtra += 3
                     }
                     '"' -> {
                         lineUtf8 += 1
-                        if (!inFrontMatter) escapeExtra += 5
+                        if (!inFrontMatter && !inConsumedH1) escapeExtra += 5
                     }
                     '`', '*', '_', '~', '[', ']', '(', ')', '!' -> {
                         lineUtf8 += 1
-                        if (!inFrontMatter) markers++
+                        if (!inFrontMatter && !inConsumedH1) markers++
                     }
                     else -> {
                         lineUtf8 += when {
@@ -2058,7 +2097,7 @@ object MarkdownImporter {
                 }
                 i++
             }
-            if (!inFrontMatter) {
+            if (!inFrontMatter && !inConsumedH1) {
                 bodyUtf8 += lineUtf8
                 if (end < text.length) {
                     // The newline itself: kept as a space (or a
@@ -2069,8 +2108,11 @@ object MarkdownImporter {
             }
 
             // Block structure (.md only — .txt markup is a flat
-            // per-newline allowance, charged at the end).
-            if (!isTxt && !inFrontMatter) {
+            // per-newline allowance, charged at the end). Consumed
+            // H1 lines are skipped here too: the converter never
+            // renders them, and the block state starts fresh after
+            // the H1, exactly as it starts here.
+            if (!isTxt && !inFrontMatter && !inConsumedH1) {
                 if (inFence) {
                     if (end - idx >= 3 && text[idx] == '`' && text[idx + 1] == '`' && text[idx + 2] == '`') {
                         inFence = false
@@ -2209,10 +2251,10 @@ object MarkdownImporter {
         // its converted note would fit: front matter is stripped
         // before rendering and .txt whitespace is discarded by
         // PlainTextCodec, so neither survives into the retained
-        // note. The estimator is NOT the aggregate gate: it
-        // over-counts in known cases (the H1 double-count), so
-        // refusing on the estimate would reintroduce the same false
-        // refusal for files whose true converted size fits.
+        // note. The estimator is NOT the aggregate gate: it is an
+        // upper bound, not the exact converted size, so refusing
+        // on the estimate would reintroduce the same false refusal
+        // for files whose true converted size fits.
         // Conversion counts unresolved image references into
         // result.imagesUnresolved as it goes, and those counts
         // STAY when addNote refuses the note: the counters are a
@@ -2221,8 +2263,17 @@ object MarkdownImporter {
         // retainedTextChars feeds a budget), and the R49-F1 tests
         // pin a refused member's unresolved reference as counted.
         // A refused note contributes nothing else: the note itself
-        // never lands in result.notes.
+        // never lands in result.notes. When the note IS retained,
+        // its counts are attributed to it (the delta measured
+        // around the conversion — the sink is the only counter
+        // this conversion touches), so a merge-time trim that
+        // later drops the note subtracts them again
+        // (importer-residuals item 2).
+        val unresolvedBefore = result.imagesUnresolved
         val note = markdownFileToImportedNote(file, resolver, result)
+        note.reportCounters = NoteCounters(
+            imagesUnresolved = result.imagesUnresolved - unresolvedBefore,
+        )
         result.addNote(note)
     }
 
