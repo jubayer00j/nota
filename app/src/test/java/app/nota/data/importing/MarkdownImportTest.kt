@@ -1050,10 +1050,11 @@ class MarkdownImportTest {
         // TITLE alone passes the ~1 MB per-note bound is refused
         // before conversion, while a 900K-char title still imports.
         // Front-matter titles are the exact-count case (their lines
-        // are not body text); H1 titles are double-counted by the
-        // estimator (title bound + body bytes), so the H1 assertions
-        // below only pin the direction, not the exact value — see
-        // the fix-22 notes.
+        // are not body text); a consumed H1 title is counted once
+        // (title bound only — the consumed line leaves the body
+        // terms; the fix-22 double-count, closed by the
+        // importer-residuals bundle), so the H1 assertions below
+        // pin the direction with room to spare either way.
         val hugeH1 = MarkdownFileInput(
             "huge.md", "huge.md", "# " + "T".repeat(1_000_000) + "\n\nx",
             1_700_000_000_000L,
