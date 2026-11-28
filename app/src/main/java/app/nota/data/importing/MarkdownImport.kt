@@ -2256,12 +2256,10 @@ object MarkdownImporter {
         // (importer-residuals item 2).
         val unresolvedBefore = result.imagesUnresolved
         val note = markdownFileToImportedNote(file, resolver, result)
-        result.addNote(
-            note,
-            NoteCounters(
-                imagesUnresolved = result.imagesUnresolved - unresolvedBefore,
-            ),
+        note.reportCounters = NoteCounters(
+            imagesUnresolved = result.imagesUnresolved - unresolvedBefore,
         )
+        result.addNote(note)
     }
 
     private fun markdownFileToImportedNote(

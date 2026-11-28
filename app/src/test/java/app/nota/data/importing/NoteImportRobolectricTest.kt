@@ -4857,7 +4857,13 @@ class NoteImportRobolectricTest {
             imageBudget = budget,
         )
         assertEquals(18, outcome.report.imported) // 17 + 0 + 1
-        assertEquals(1, outcome.parse.imagesUnresolved) // big.md's ref
+        // big.md is dropped by the merge-time budget trim, and the
+        // trim subtracts a dropped note's report counters
+        // (importer-residuals item 2 — the loose path withholds a
+        // refused note's counts the same way), so its unresolved
+        // ref leaves no count behind; that its image still must
+        // not stage is pinned by the budget assertion below.
+        assertEquals(0, outcome.parse.imagesUnresolved)
         assertEquals(30L, budget.remaining()) // only s.png staged
         assertTrue(
             outcome.parse.skippedFiles.any {
