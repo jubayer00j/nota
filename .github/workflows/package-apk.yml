@@ -1,10 +1,13 @@
 name: Package Release APK (manual)
 
-# Least privilege (SEC-07): the workflow default only reads the repo.
-# The packaging job below carries contents: write for ONE reason —
-# when (and only when) a run is triggered by pushing a version tag,
-# its final step publishes the GitHub Release for that tag. Manual
-# dispatch runs never execute that step.
+# Least privilege (SEC-07): the workflow default only reads the repo,
+# and so does the packaging job — it builds with a read-only token, so
+# no write-capable credential exists while Gradle and the upload
+# actions run. Publication lives in a SEPARATE job (publish-release,
+# below): it alone carries contents: write, runs only when a version
+# tag was pushed, checks out nothing and executes no build code — it
+# just downloads the finished artifacts and publishes them (Codex R3
+# finding, PR #67). Manual dispatch runs skip it entirely.
 permissions:
   contents: read
 
@@ -30,8 +33,8 @@ permissions:
 on:
   workflow_dispatch:
   # v1.0.0 release prep: pushing a version tag (v*) runs the same
-  # packaging job and then publishes a GitHub Release with the signed
-  # APK + AAB attached (see the final step of the job).
+  # packaging job, after which the publish-release job publishes a
+  # GitHub Release with the signed APK + AAB attached.
   push:
     tags:
       - "v*"
@@ -40,8 +43,7 @@ jobs:
   package-release:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: write
+    # No permissions block: inherits the workflow's read-only default.
 
     steps:
       - name: Checkout repository
@@ -130,14 +132,38 @@ jobs:
           name: release-mapping
           path: app/build/outputs/mapping/release/mapping.txt
 
-      # Tag-triggered official release (v1.0.0 release prep): when
-      # this run was started by pushing a v* tag, publish a GitHub
-      # Release for that tag with BOTH signed outputs attached.
-      # Manual dispatch runs skip this step entirely.
-      - name: Publish GitHub Release (tag runs only)
-        if: startsWith(github.ref, 'refs/tags/v')
+  # Tag-triggered official release (v1.0.0 release prep): isolated
+  # publication job — the ONLY job carrying contents: write. It runs
+  # solely on v* tag pushes, after packaging succeeds, and executes no
+  # build code: it downloads the two signed artifacts and publishes
+  # them as the GitHub Release for the tag. Manual dispatch runs skip
+  # this job entirely.
+  publish-release:
+    needs: package-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download signed APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-release
+          path: dist/apk
+
+      - name: Download signed AAB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-bundle
+          path: dist/bundle
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # No checkout in this job: GH_REPO gives gh its repo context.
+          GH_REPO: ${{ github.repository }}
           # The tag name travels as DATA (an env var), never interpolated
           # into the run script: GitHub substitutes expressions into run:
           # before bash parses it, so a crafted tag name could otherwise
@@ -148,8 +174,8 @@ jobs:
           # mid-run instead of letting gh recreate it from the default
           # branch and publishing artifacts built from different code.
           gh release create "$RELEASE_TAG" \
-            app/build/outputs/apk/release/app-release.apk \
-            app/build/outputs/bundle/release/app-release.aab \
+            dist/apk/app-release.apk \
+            dist/bundle/app-release.aab \
             --verify-tag \
             --title "Nota $RELEASE_TAG" \
             --notes "See CHANGELOG.md in the repository for what changed in this release."
