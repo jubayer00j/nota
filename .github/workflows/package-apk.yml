@@ -138,9 +138,18 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The tag name travels as DATA (an env var), never interpolated
+          # into the run script: GitHub substitutes expressions into run:
+          # before bash parses it, so a crafted tag name could otherwise
+          # inject commands into this step (Codex R2 finding, PR #67).
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "${{ github.ref_name }}" \
+          # --verify-tag (Codex R2, PR #67): fail if the tag was deleted
+          # mid-run instead of letting gh recreate it from the default
+          # branch and publishing artifacts built from different code.
+          gh release create "$RELEASE_TAG" \
             app/build/outputs/apk/release/app-release.apk \
             app/build/outputs/bundle/release/app-release.aab \
-            --title "Nota ${{ github.ref_name }}" \
+            --verify-tag \
+            --title "Nota $RELEASE_TAG" \
             --notes "See CHANGELOG.md in the repository for what changed in this release."
