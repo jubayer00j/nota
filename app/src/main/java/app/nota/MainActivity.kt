@@ -57,6 +57,7 @@ import app.nota.ui.theme.NotaSpacing
 import app.nota.ui.theme.NotaTheme
 import app.nota.ui.theme.SystemBarAppearance
 import app.nota.ui.theme.resolveDarkTheme
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -261,12 +262,21 @@ class MainActivity : FragmentActivity() {
                 // unlocking) must unmask the window immediately,
                 // without an app restart or a background cycle.
                 // onPause/onResume above keep owning the
-                // backgrounding edge (the Recents thumbnail).
+                // backgrounding edge (the Recents thumbnail) — so
+                // this reconciliation runs ONLY while resumed
+                // (Codex PR #69 R1): a recomposition landing while
+                // paused (a collected flow emitting as the app
+                // backgrounds) must not clear the mask onPause just
+                // set before the system captures the Recents
+                // snapshot; isLocked is still false at that point,
+                // so the resumed-state decision would read "clear".
                 SideEffect {
-                    if (ScreenshotProtectionPolicy.secureWhileResumed(lockSettings, isLocked)) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        if (ScreenshotProtectionPolicy.secureWhileResumed(lockSettings, isLocked)) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        }
                     }
                 }
                 when {
