@@ -17,6 +17,15 @@ import java.util.Locale
  *   latched the first time this runs to a conclusion for an
  *   account, so a user who deletes the seed — or deletes every
  *   note — never sees it planted again;
+ * - the account's database FILE must not have existed when this
+ *   process first built it ([DatabaseProvider.databaseFileExistedAtBuild]).
+ *   A fresh install's file cannot exist yet; any upgraded
+ *   install's file necessarily does — including the one case the
+ *   generation below cannot see: a library upgraded from schema 8
+ *   or earlier whose notes were all permanently deleted before
+ *   the upgrade, which MIGRATION_8_9 hands a write generation of
+ *   zero and an empty table, exactly like a fresh install. The
+ *   file's age is the surviving evidence of that prior use;
  * - the library write generation (schema v9's `library_meta`
  *   counter, bumped by SQLite triggers on ANY notes insert /
  *   update / delete) must still be zero, and the notes table must
@@ -33,6 +42,15 @@ import java.util.Locale
  * returns WITHOUT latching the flag: once the pull lands, the
  * generation check above settles the question permanently; if
  * sync is turned off again, a later launch may still seed.
+ *
+ * The whole check-and-plant runs inside `synchronized(provider)`
+ * — the same monitor [DatabaseProvider.switchTo] holds — so the
+ * account it checks is the account it plants into: no sign-in or
+ * sign-out can swap the active database between the freshness
+ * evidence and the insert (the repository resolves the provider's
+ * current database at call time). The work inside is a handful of
+ * fast reads and one small insert, so holding the switch off for
+ * its duration is imperceptible.
  *
  * The seed itself is an ordinary note, created through
  * [NoteRepository.createRichNote] — same FTS row, same word
@@ -55,8 +73,24 @@ class WelcomeNoteSeeder(
 ) {
 
     suspend fun seedIfFreshInstall() {
+        // Pin the account for the whole operation (see the class
+        // doc): switchTo holds this same monitor, so the active
+        // database cannot change under the check or the insert.
+        synchronized(provider) {
+            seedIfFreshInstallPinned()
+        }
+    }
+
+    private suspend fun seedIfFreshInstallPinned() {
         val accountId = provider.accountId.value
         if (preferences.isWelcomeSeedDone(accountId)) return
+        if (provider.databaseFileExistedAtBuild(accountId)) {
+            // The file predates this build's first run in this
+            // process: an upgraded install, never a fresh one.
+            // Latch — it can never become eligible later.
+            preferences.setWelcomeSeedDone(accountId)
+            return
+        }
         if (preferences.driveBackupModeNow() == PreferencesRepository.DRIVE_MODE_SYNC &&
             preferences.getDriveGrant(accountId)
         ) {

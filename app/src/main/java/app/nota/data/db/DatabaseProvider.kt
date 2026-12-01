@@ -39,6 +39,48 @@ class DatabaseProvider(
 ) {
     private val appContext: Context = context.applicationContext
 
+    /**
+     * First-run polish: per account, whether the database FILE
+     * already existed when this process first built that account's
+     * database (constructor for the initial account, [switchTo] for
+     * later ones; the first record wins). [NotaDatabase.build] only
+     * constructs the Room instance — the file is created lazily at
+     * first DAO access, after construction — so a record taken at
+     * build time is the truth about the file's age: a fresh
+     * install's file cannot exist yet, while ANY upgraded install's
+     * file (including a pre-v9 library whose write generation was
+     * initialised to zero by its migration, with its history
+     * already gone) necessarily does. The welcome seeder treats
+     * "file already existed" as proof the library is not a fresh
+     * install. Accounts never built in this process read as
+     * existed (fail closed — freshness must be proven, not assumed).
+     */
+    private val databaseFileExistedAtBuild =
+        java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    init {
+        if (initialDatabase != null) {
+            // Test seam (forDatabase): the handed-over database is
+            // treated as newly created — its tests build genuinely
+            // new databases and hand them over.
+            databaseFileExistedAtBuild[initialAccountId] = false
+        } else {
+            recordDatabaseFileExistence(initialAccountId)
+        }
+    }
+
+    private fun recordDatabaseFileExistence(accountId: String) {
+        databaseFileExistedAtBuild.computeIfAbsent(accountId) {
+            appContext.getDatabasePath(NotaDatabase.databaseName(accountId)).exists()
+        }
+    }
+
+    /** Whether [accountId]'s database file already existed when
+     *  this process first built it (see the map above). True for
+     *  accounts this process never built. */
+    fun databaseFileExistedAtBuild(accountId: String): Boolean =
+        databaseFileExistedAtBuild[accountId] ?: true
+
     @Volatile
     var current: NotaDatabase =
         initialDatabase ?: NotaDatabase.build(appContext, initialAccountId)
@@ -70,6 +112,7 @@ class DatabaseProvider(
     @Synchronized
     fun switchTo(accountId: String): Boolean {
         if (accountId == _accountId.value) return false
+        recordDatabaseFileExistence(accountId)
         val next = NotaDatabase.build(appContext, accountId)
         val previous = current
         current = next

@@ -28,8 +28,12 @@ import org.robolectric.annotation.Config
  * First-run polish: the welcome seed's planting rules.
  *
  * The seeder may plant exactly once per library, and only into a
- * library that is genuinely fresh — empty AND never written to.
- * These tests pin the four promises: (a) a fresh empty database
+ * library that is genuinely fresh — empty AND never written to
+ * AND not an upgraded install (a pre-existing database file is
+ * never fresh, which is what keeps a pre-v9 library that had
+ * deleted all its notes — generation zeroed by its migration —
+ * from being seeded). These tests pin the promises: (a) a fresh
+ * empty database
  * gets the seed, as an ordinary searchable note; (b) a library
  * with notes, a library that HAD notes, and a library filled by
  * a real backup restore never do; (c) deleting the seed does not
@@ -56,6 +60,14 @@ class WelcomeNoteSeederRobolectricTest {
         dbs.forEach { it.close() }
     }
 
+    private fun scratchPreferences(): PreferencesRepository {
+        val dir = Files.createTempDirectory("nota-seed-prefs").toFile()
+        val store = PreferenceDataStoreFactory.create(
+            produceFile = { File(dir, "nota_preferences.preferences_pb") },
+        )
+        return PreferencesRepository(store)
+    }
+
     private inner class Stack(locale: Locale = Locale.US) {
         val context = RuntimeEnvironment.getApplication()
         val db: NotaDatabase = Room.inMemoryDatabaseBuilder(context, NotaDatabase::class.java)
@@ -64,13 +76,7 @@ class WelcomeNoteSeederRobolectricTest {
             .also { dbs += it }
         val provider: DatabaseProvider = DatabaseProvider.forDatabase(context, db)
         val repository = NoteRepository(provider)
-        val preferences: PreferencesRepository = run {
-            val dir = Files.createTempDirectory("nota-seed-prefs").toFile()
-            val store = PreferenceDataStoreFactory.create(
-                produceFile = { File(dir, "nota_preferences.preferences_pb") },
-            )
-            PreferencesRepository(store)
-        }
+        val preferences: PreferencesRepository = scratchPreferences()
         val seeder = WelcomeNoteSeeder(provider, repository, preferences, locale)
         val backup = BackupRepository(
             context,
@@ -183,6 +189,41 @@ class WelcomeNoteSeederRobolectricTest {
         assertEquals("Nota-তে স্বাগতম", WelcomeNote.contentFor(Locale("bn")).title)
         assertEquals("Welcome to Nota", WelcomeNote.contentFor(Locale.US).title)
         assertEquals("Welcome to Nota", WelcomeNote.contentFor(Locale.FRENCH).title)
+    }
+
+    @Test
+    fun preExistingEmptyDatabaseFile_noSeed() = runBlocking {
+        // Codex R1 (F1): the state MIGRATION_8_9 leaves behind for
+        // a pre-v9 library whose notes were all permanently
+        // deleted before the upgrade — a database FILE that
+        // already exists, an empty notes table and a write
+        // generation initialised to zero. Generation + count
+        // alone would call this fresh; the file's age is the
+        // surviving evidence that it is an upgraded install, and
+        // it must never be seeded.
+        val context = RuntimeEnvironment.getApplication()
+        val account = "seedgate" + System.nanoTime()
+        val earlier = NotaDatabase.build(context, account)
+        assertEquals(0, earlier.noteDao().countAll())
+        earlier.close()
+
+        val provider = DatabaseProvider(context, account)
+        assertTrue(provider.databaseFileExistedAtBuild(account))
+        // Control: an account this process builds for the first
+        // time, with no file on disk, records the opposite.
+        val freshProvider = DatabaseProvider(context, "seedfresh" + System.nanoTime())
+        assertFalse(freshProvider.databaseFileExistedAtBuild(freshProvider.accountId.value))
+
+        val preferences = scratchPreferences()
+        val seeder = WelcomeNoteSeeder(
+            provider, NoteRepository(provider), preferences, Locale.US,
+        )
+        seeder.seedIfFreshInstall()
+
+        assertEquals(0, provider.current.noteDao().countAll())
+        assertTrue(preferences.isWelcomeSeedDone(account))
+        provider.current.close()
+        freshProvider.current.close()
     }
 
     @Test
