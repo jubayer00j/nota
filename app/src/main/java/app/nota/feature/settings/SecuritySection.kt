@@ -34,6 +34,7 @@ import app.nota.data.security.AppLockBiometricStore
 import app.nota.data.security.AppLockManager
 import app.nota.data.security.AppLockMethod
 import app.nota.data.security.AppLockSettings
+import app.nota.data.security.ScreenshotProtectionPolicy
 import app.nota.data.security.StepResult
 import app.nota.feature.lock.CredentialEntryForm
 import app.nota.feature.lock.CredentialSetupForm
@@ -49,7 +50,8 @@ import org.koin.compose.koinInject
  * ([BackupEncryptionBlock]) that moved here from Sync & backup.
  *
  * EVERY mutation while App Lock is on (set/change/remove a method,
- * biometric toggle, timeout change, turn off) first requires verifying
+ * biometric toggle, timeout change, screenshot-protection toggle,
+ * turn off) first requires verifying
  * a current credential — 1.x's `requestAuthorizedChange` — and a
  * biometric prompt may satisfy that verification. Setup while off needs
  * no verification (there is nothing to verify against), and a setup
@@ -348,6 +350,46 @@ fun SecuritySection(
             TextButton(onClick = {
                 requestAuthorized { scope.launch { appLockManager.disableAll() } }
             }) { Text("Turn off App Lock") }
+        }
+
+        // Screenshot / screen-recording protection (v0.38.0): the
+        // FLAG_SECURE mask is the user's choice now, off by default.
+        // The row sits OUTSIDE the App Lock block above on purpose:
+        // the preference can be set while App Lock is off (it takes
+        // effect when the lock is enabled), and flipping it is gated
+        // by the same re-authorisation as every App Lock mutation —
+        // ScreenshotProtectionPolicy.changeRequiresVerification is
+        // the gate rule, requestAuthorized its mechanism. The switch
+        // is fully controlled by the settings flow, so a cancelled
+        // or failed verification leaves it exactly as it was.
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = NotaSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Block screenshots and screen recording",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    "Stops screenshots and screen recording, and hides " +
+                        "Nota's preview in the app switcher, while App Lock is on.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = settings.blockScreenshots,
+                onCheckedChange = { wantEnabled ->
+                    if (ScreenshotProtectionPolicy.changeRequiresVerification(settings)) {
+                        requestAuthorized {
+                            scope.launch { appLockManager.setBlockScreenshots(wantEnabled) }
+                        }
+                    } else {
+                        scope.launch { appLockManager.setBlockScreenshots(wantEnabled) }
+                    }
+                },
+            )
         }
 
         // Phase 6 presentation redesign: BackupEncryptionBlock is

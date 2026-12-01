@@ -93,6 +93,7 @@ internal fun appLockSettingsOrNull(prefs: Preferences?): AppLockSettings? {
             PreferencesRepository.KEY_LOCK_PATTERN_HASH,
         ),
         biometricEnabled = prefs[PreferencesRepository.KEY_LOCK_BIOMETRIC] ?: false,
+        blockScreenshots = prefs[PreferencesRepository.KEY_LOCK_BLOCK_SCREENSHOTS] ?: false,
         failedAttempts = prefs[PreferencesRepository.KEY_LOCK_FAILED_ATTEMPTS] ?: 0,
         lockoutUntil = prefs[PreferencesRepository.KEY_LOCK_LOCKOUT_UNTIL] ?: 0L,
         lockTimeoutSeconds = prefs[PreferencesRepository.KEY_LOCK_TIMEOUT_SECONDS] ?: 0,
@@ -442,6 +443,17 @@ class PreferencesRepository internal constructor(
         safeEdit { this[KEY_LOCK_BIOMETRIC] = enabled }
     }
 
+    /**
+     * Screenshot / screen-recording protection (v0.38.0): the user's
+     * opt-in FLAG_SECURE choice, stored alongside the other App Lock
+     * settings and read back through [appLockSettingsOrNull]. Like
+     * the lock timeout it deliberately survives [clearAppLock] — it
+     * is a standing preference, not credential material.
+     */
+    suspend fun setAppLockBlockScreenshots(enabled: Boolean) {
+        safeEdit { this[KEY_LOCK_BLOCK_SCREENSHOTS] = enabled }
+    }
+
     // ---- App Lock biometric token (Phase 2.5) ---------------------------
     // The sealed random token the crypto-bound fingerprint unlock must
     // decrypt (see AppLockBiometricStore). Device-local only; this value
@@ -738,6 +750,7 @@ class PreferencesRepository internal constructor(
         val KEY_LOCK_FAILED_ATTEMPTS = intPreferencesKey("app_lock_failed_attempts")
         val KEY_LOCK_LOCKOUT_UNTIL = longPreferencesKey("app_lock_lockout_until")
         val KEY_LOCK_TIMEOUT_SECONDS = intPreferencesKey("app_lock_timeout_seconds")
+        val KEY_LOCK_BLOCK_SCREENSHOTS = booleanPreferencesKey("app_lock_block_screenshots")
         val KEY_DRIVE_BACKUP_MODE = stringPreferencesKey("drive_backup_mode")
         val KEY_DRIVE_BACKUP_INTERVAL_HOURS = intPreferencesKey("drive_backup_interval_hours")
         val KEY_SWIPE_RIGHT_ACTION = stringPreferencesKey("swipe_right_action")
