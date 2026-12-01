@@ -88,6 +88,34 @@ class DatabaseProvider(
         return java.io.File(dbFile.parentFile, "firstrun_born_" + dbFile.name)
     }
 
+    private fun restoredMarkerFile(accountId: String): java.io.File {
+        val dbFile = appContext.getDatabasePath(NotaDatabase.databaseName(accountId))
+        return java.io.File(dbFile.parentFile, "firstrun_restored_" + dbFile.name)
+    }
+
+    /** Records that a backup restore was applied to [accountId]'s
+     *  database (called by BackupRepository.applyBackup on every
+     *  successful apply, whatever the archive held). The welcome
+     *  seeder reads it through [libraryRestored]: a notes-empty
+     *  restore moves neither the notes write generation (its
+     *  triggers fire per row, and a zero-row wipe fires none) nor
+     *  the note count, so without this marker a restored library
+     *  could still look fresh (Codex R5). Same placement and
+     *  naming rules as the birth marker: beside the database
+     *  file, never prefixed `nota_`. */
+    fun markLibraryRestored(accountId: String) {
+        runCatching {
+            val marker = restoredMarkerFile(accountId)
+            marker.parentFile?.mkdirs()
+            marker.createNewFile()
+        }
+    }
+
+    /** Whether a backup restore has ever been applied to
+     *  [accountId]'s current database file. */
+    fun libraryRestored(accountId: String): Boolean =
+        restoredMarkerFile(accountId).exists()
+
     private fun recordDatabaseFileExistence(accountId: String) {
         databaseFileExistedAtBuild.computeIfAbsent(accountId) {
             val dbFile = appContext.getDatabasePath(NotaDatabase.databaseName(accountId))
@@ -108,6 +136,10 @@ class DatabaseProvider(
                         val marker = bornMarkerFile(accountId)
                         marker.parentFile?.mkdirs()
                         marker.createNewFile()
+                        // A restored marker can only belong to a
+                        // previous, deleted incarnation of this
+                        // database file — the new one starts clean.
+                        restoredMarkerFile(accountId).delete()
                     }
                     false
                 }

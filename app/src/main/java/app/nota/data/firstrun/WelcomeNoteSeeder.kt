@@ -37,7 +37,11 @@ import java.util.Locale
  *   be empty. Any library that has — or ever had — notes fails
  *   this: a backup restore, a sync apply, an import and the
  *   guest→account copy all write notes, so a restored or synced
- *   library can never be seeded after the fact.
+ *   library can never be seeded after the fact. A restore whose
+ *   archive held NO notes is the one exception to that signal —
+ *   it moves neither the generation nor the count — so
+ *   applyBackup also records a restore marker beside the
+ *   database file, and a marked library never seeds (Codex R5).
  *
  * One deliberate deferral: while Drive SYNC mode is on (a
  * device-global choice), an empty local library may be about to
@@ -106,6 +110,17 @@ class WelcomeNoteSeeder(
             // The file predates this build's first run in this
             // process: an upgraded install, never a fresh one.
             // Latch — it can never become eligible later.
+            preferences.setWelcomeSeedDone(accountId)
+            return
+        }
+        if (provider.libraryRestored(accountId)) {
+            // A backup restore landed in this database — even one
+            // whose archive held no notes, which moves neither the
+            // generation (its triggers fire per row; a zero-row
+            // wipe fires none) nor the count (Codex R5).
+            // applyBackup records the restore beside the database
+            // file; a restored library is not a fresh install, so
+            // settle the question for good.
             preferences.setWelcomeSeedDone(accountId)
             return
         }

@@ -6,6 +6,7 @@ import app.nota.data.attachments.AttachmentStore
 import app.nota.data.backup.BackupRepository
 import app.nota.data.backup.RestoreMode
 import app.nota.data.db.DatabaseProvider
+import app.nota.data.db.FolderEntity
 import app.nota.data.db.NotaDatabase
 import app.nota.data.preferences.PreferencesRepository
 import app.nota.data.repository.NoteRepository
@@ -158,6 +159,49 @@ class WelcomeNoteSeederRobolectricTest {
 
         val notes = target.db.noteDao().getAll()
         assertEquals(listOf("Real note"), notes.map { it.title })
+    }
+
+    @Test
+    fun notesEmptyRestore_noSeed() = runBlocking {
+        // Codex R5: an archive holding folders but NO notes. Its
+        // REPLACE restore moves neither freshness signal — the
+        // notes write generation is trigger-driven (a zero-row
+        // wipe fires no trigger) and the note count stays 0 — so
+        // only the restore marker keeps the seed out.
+        val source = Stack()
+        source.db.folderDao().upsert(
+            FolderEntity(id = "folder-trips", name = "Trips", createdAt = 1L, updatedAt = 1L),
+        )
+        val exported = File.createTempFile("seed-restore-folders", ".zip")
+        source.backup.exportToFile(exported, null)
+
+        val target = Stack()
+        target.backup.restore(exported, null, RestoreMode.REPLACE)
+        assertEquals(listOf("Trips"), target.db.folderDao().getAll().map { it.name })
+        assertEquals(0, target.db.noteDao().countAll())
+        assertEquals(0L, target.db.noteDao().getLibraryStampRow().writeGeneration)
+
+        target.seeder.seedIfFreshInstall()
+        assertEquals(0, target.db.noteDao().countAll())
+        assertTrue(target.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
+    }
+
+    @Test
+    fun emptyArchiveRestore_noSeed() = runBlocking {
+        // The limiting case of the same finding: an archive of a
+        // library that held nothing at all restores to a state no
+        // database signal can tell from fresh — the restore
+        // marker is the only witness, and it suffices.
+        val source = Stack()
+        val exported = File.createTempFile("seed-restore-empty", ".zip")
+        source.backup.exportToFile(exported, null)
+
+        val target = Stack()
+        target.backup.restore(exported, null, RestoreMode.REPLACE)
+        target.seeder.seedIfFreshInstall()
+
+        assertEquals(0, target.db.noteDao().countAll())
+        assertTrue(target.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
     }
 
     @Test

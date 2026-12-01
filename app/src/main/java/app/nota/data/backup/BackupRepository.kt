@@ -551,6 +551,13 @@ class BackupRepository(
                 )
                 counts += MergeCounts(skipped = skippedTotal)
             }
+            // First-run seed guard (PR #70, Codex R5): record that
+            // a restore was applied to this database, whatever the
+            // archive held — a notes-empty apply moves neither the
+            // notes write generation nor the note count, and the
+            // welcome seeder reads this marker as proof the library
+            // is a restored one, never a fresh install.
+            provider.markLibraryRestored(accountId)
             counts
         }
 
