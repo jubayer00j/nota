@@ -34,5 +34,32 @@
 # only; nothing in it is app code, so nothing needs keeping.
 -dontwarn android.hardware.fingerprint.**
 
+# Fingerprint bridge keep — device-evidenced 2026-12-01 (the rule the
+# audit above could not foresee):
+# The v1.0.0 RC (first minified build) killed fingerprint enrolment on
+# the J7 Prime (API 27): the framework accepted
+# FingerprintManager.authenticate() and then delivered ZERO callbacks
+# for 39 s (instrumented diag1 build log). The identical code with
+# minify OFF (diag2, 1.0.0-nominify) enrols instantly, and the Nov 28
+# non-minified build works — R8 is the culprit.
+# Mechanism: the bridge's anonymous AuthenticationCallback subclass
+# lives in :legacyfingerprint (app.nota.legacyfingerprint). Its
+# superclass, android.hardware.fingerprint.FingerprintManager$
+# AuthenticationCallback, is INVISIBLE to R8 at minify time — the
+# :legacyfingerprint module compiles against API 36 stubs, but the app
+# minifies against compileSdk 37, whose android.jar no longer carries
+# android.hardware.fingerprint.* (that absence is exactly what the
+# -dontwarn above silences). With the superclass unseen, R8 treated
+# the callback's overrides (onAuthenticationError /
+# onAuthenticationHelp / onAuthenticationFailed /
+# onAuthenticationSucceeded) as ordinary renamable app methods and
+# renamed them (in diag1's mapping.txt the bridge class itself became
+# "j52"), so the framework's virtual calls landed on the base class's
+# no-op defaults — an accepted session that never answers. Keeping the
+# whole tiny bridge package (the bridge class, its anonymous callback,
+# and the Callback interface) by name restores the override surface
+# exactly as the unminified build ships it.
+-keep class app.nota.legacyfingerprint.** { *; }
+
 # Any further rule needs the same standard: a release build or device
 # smoke pass evidencing the breakage, noted here.
