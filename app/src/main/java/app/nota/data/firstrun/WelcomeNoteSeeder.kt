@@ -1,5 +1,6 @@
 package app.nota.data.firstrun
 
+import androidx.room.withTransaction
 import app.nota.data.db.DatabaseProvider
 import app.nota.data.preferences.PreferencesRepository
 import app.nota.data.repository.NoteRepository
@@ -59,6 +60,15 @@ import java.util.Locale
  * and the caller's runCatching swallows it — that account is
  * simply considered again at the next process start.
  *
+ * And the freshness reads + the plant are ATOMIC (Codex R3):
+ * both run inside one Room transaction on the pinned database,
+ * so a note the user creates concurrently either commits before
+ * the reads (seen — no seed), commits after the plant (the seed
+ * was legitimately first in an empty library), or collides with
+ * the transaction and rolls the plant back, to be settled by the
+ * generation at the next process start. The seed can never land
+ * in a library that was already non-empty when it committed.
+ *
  * The seed itself is an ordinary note, created through
  * [NoteRepository.createRichNote] — same FTS row, same word
  * count, same everything as a note the user typed. Nothing about
@@ -102,19 +112,27 @@ class WelcomeNoteSeeder(
             // this on a later launch.
             return
         }
+        // Atomic freshness + plant (Codex R3, see the class doc):
+        // the evidence reads and the insert share one transaction
+        // on the pinned database, and the pinned repository's own
+        // upsert transaction nests into it. Either outcome —
+        // planted, or the library proved it has/had notes — is a
+        // conclusion, so the flag latches when the transaction
+        // returns; a rollback throws past the latch and the next
+        // process start retries against settled evidence.
         val noteDao = db.noteDao()
-        val hasOrHadNotes = noteDao.getLibraryStampRow().writeGeneration > 0 ||
-            noteDao.countAll() > 0
-        if (hasOrHadNotes) {
-            preferences.setWelcomeSeedDone(accountId)
-            return
-        }
         val content = WelcomeNote.contentFor(locale)
-        // Plant through a repository pinned to the checked
-        // instance (see the class doc) — never through the live
-        // provider, whose current a switch may have replaced.
         val pinnedRepository = NoteRepository(provider.pinnedTo(db, accountId))
-        pinnedRepository.createRichNote(title = content.title, contentHtml = content.contentHtml)
+        db.withTransaction {
+            val fresh = noteDao.getLibraryStampRow().writeGeneration == 0L &&
+                noteDao.countAll() == 0
+            if (fresh) {
+                pinnedRepository.createRichNote(
+                    title = content.title,
+                    contentHtml = content.contentHtml,
+                )
+            }
+        }
         preferences.setWelcomeSeedDone(accountId)
     }
 }
