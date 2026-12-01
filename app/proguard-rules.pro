@@ -19,6 +19,20 @@
 #   AAPT-generated rules. DriveBackupWorker is kept by WorkManager's
 #   consumer rules.
 #
-# Therefore this file intentionally contains no -keep rules yet. If a
-# future release build or device smoke pass evidences an R8 breakage,
-# add the narrow rule for it here with the evidence noted.
+# One rule IS evidenced — by the first R8 build itself (PR #67 gate,
+# run 46651771041 attempt 2, :app:minifyReleaseWithR8):
+#   Missing class android.hardware.fingerprint.FingerprintManager
+#   (+ $AuthenticationCallback, $CryptoObject), referenced from
+#   app.nota.legacyfingerprint.LegacyFingerprint.
+# Root cause: the :legacyfingerprint module compiles against API 36,
+# where the FingerprintManager stubs still exist; the app module
+# minifies against compileSdk 37, whose android.jar no longer carries
+# them, so R8 reports them missing. The classes are framework classes,
+# present at runtime on exactly the devices that run this code — the
+# app only invokes the bridge below API 28 (see the module's header).
+# The narrow fix is to silence the warning for that framework package
+# only; nothing in it is app code, so nothing needs keeping.
+-dontwarn android.hardware.fingerprint.**
+
+# Any further rule needs the same standard: a release build or device
+# smoke pass evidencing the breakage, noted here.
