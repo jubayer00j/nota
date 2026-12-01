@@ -43,7 +43,7 @@ android {
         applicationId = "app.nota.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 54
+        versionCode = 60
         versionName = "0.38.0"
     }
 
