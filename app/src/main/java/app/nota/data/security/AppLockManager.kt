@@ -367,6 +367,16 @@ class AppLockManager(
         repository.setAppLockTimeoutSeconds(seconds)
     }
 
+    /**
+     * Screenshot / screen-recording protection (v0.38.0): persists
+     * the user's FLAG_SECURE choice. Callers gate this behind
+     * re-authorisation like every other App Lock mutation (see
+     * ScreenshotProtectionPolicy.changeRequiresVerification).
+     */
+    suspend fun setBlockScreenshots(enabled: Boolean) {
+        repository.setAppLockBlockScreenshots(enabled)
+    }
+
     companion object {
         /** Default pause between lock-settings re-observations
          *  after a transient read error (see init): long enough

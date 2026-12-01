@@ -26,6 +26,19 @@ data class AppLockSettings(
     val pin: AppLockCredential? = null,
     val pattern: AppLockCredential? = null,
     val biometricEnabled: Boolean = false,
+    /**
+     * Screenshot / screen-recording protection (v0.38.0): when true,
+     * MainActivity masks the window with FLAG_SECURE exactly as App
+     * Lock always did before the choice existed. Default FALSE — the
+     * restriction is opt-in (Jubayer's request, 2026-12-01): with it
+     * off, screenshots, recordings and the Recents preview work even
+     * while App Lock is enabled. The flag only ever ADDS to the App
+     * Lock conditions — see ScreenshotProtectionPolicy for the full
+     * decision matrix. Like the lock timeout, this preference is NOT
+     * cleared when App Lock is turned off: it is the user's standing
+     * choice, ready for when the lock comes back.
+     */
+    val blockScreenshots: Boolean = false,
     val failedAttempts: Int = 0,
     /** Epoch millis until which unlock attempts are refused; 0 = none. */
     val lockoutUntil: Long = 0L,

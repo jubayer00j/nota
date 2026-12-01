@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -44,6 +45,7 @@ import app.nota.data.db.DatabaseProvider
 import app.nota.data.preferences.PreferencesRepository
 import app.nota.data.security.AppLockManager
 import app.nota.data.security.AppLockMethod
+import app.nota.data.security.ScreenshotProtectionPolicy
 import app.nota.feature.lock.CredentialSetupForm
 import app.nota.feature.export.ExportSaveStore
 import app.nota.feature.export.NoteExportDelivery
@@ -55,6 +57,7 @@ import app.nota.ui.theme.NotaSpacing
 import app.nota.ui.theme.NotaTheme
 import app.nota.ui.theme.SystemBarAppearance
 import app.nota.ui.theme.resolveDarkTheme
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -180,13 +183,19 @@ class MainActivity : FragmentActivity() {
     /**
      * Recents masking (Phase 2a, Codex PR #7 P1): the system captures the
      * Recents thumbnail as the app backgrounds — before the re-lock rule
-     * can engage on the next start. When App Lock is enabled, mask the
-     * window with FLAG_SECURE on the way out so the thumbnail can never
-     * retain note content; on return, the mask stays only while locked,
-     * so screenshots work normally in an unlocked session.
+     * can engage on the next start. When the user has opted into
+     * screenshot protection, mask the window with FLAG_SECURE on the
+     * way out so the thumbnail can never retain note content; on
+     * return, the mask stays only while locked, so screenshots work
+     * normally in an unlocked session.
+     *
+     * v0.38.0: the mask is the user's choice, not an App Lock
+     * given — ScreenshotProtectionPolicy holds the whole decision
+     * (protection off by default = the flag is never set; on =
+     * exactly the Phase 2a behaviour above).
      */
     override fun onPause() {
-        if (appLockManager.settings.value.isEnabled) {
+        if (ScreenshotProtectionPolicy.secureOnPause(appLockManager.settings.value)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         super.onPause()
@@ -195,7 +204,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         val manager = appLockManager
-        if (manager.settings.value.isEnabled && manager.isLocked.value) {
+        if (ScreenshotProtectionPolicy.secureWhileResumed(manager.settings.value, manager.isLocked.value)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -246,6 +255,30 @@ class MainActivity : FragmentActivity() {
                 val lockSettings by appLockManager.settings.collectAsState()
                 val isLocked by appLockManager.isLocked.collectAsState()
                 val lockUnreadable by appLockManager.settingsUnreadable.collectAsState()
+                // v0.38.0: keep the window mask in step with the
+                // resumed-state decision WHILE the session runs, not
+                // only at pause/resume boundaries — flipping the
+                // screenshot-protection switch in Settings (or
+                // unlocking) must unmask the window immediately,
+                // without an app restart or a background cycle.
+                // onPause/onResume above keep owning the
+                // backgrounding edge (the Recents thumbnail) — so
+                // this reconciliation runs ONLY while resumed
+                // (Codex PR #69 R1): a recomposition landing while
+                // paused (a collected flow emitting as the app
+                // backgrounds) must not clear the mask onPause just
+                // set before the system captures the Recents
+                // snapshot; isLocked is still false at that point,
+                // so the resumed-state decision would read "clear".
+                SideEffect {
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        if (ScreenshotProtectionPolicy.secureWhileResumed(lockSettings, isLocked)) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                    }
+                }
                 when {
                     !lockReady -> Box(
                         Modifier.fillMaxSize(),
