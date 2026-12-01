@@ -5,6 +5,7 @@ import app.nota.data.db.DatabaseProvider
 import app.nota.data.db.NotaDatabase
 import app.nota.data.preferences.PreferencesRepository
 import app.nota.data.repository.NoteRepository
+import app.nota.data.sync.SyncStore
 import java.util.Locale
 
 /**
@@ -75,7 +76,12 @@ import java.util.Locale
  * The sync deferral applies to signed-in accounts only (Codex
  * R8): the guest library can never be a sync target — a cycle
  * returns immediately while signed out — so a guest is never
- * made to wait on the device-global mode.
+ * made to wait on the device-global mode. And it ends once a
+ * sync base state exists without the synced marker (Codex R9):
+ * that combination proves every completed cycle was a push of
+ * this local library (the first-sync case — Drive held no
+ * archive and this library became it), so no pull is coming
+ * and a fresh account is not deferred out of its seed forever.
  *
  * The account is pinned for the whole operation, the import
  * engine's discipline (Codex R1): the (accountId, database) pair
@@ -156,7 +162,18 @@ class WelcomeNoteSeeder(
             // library at all (it returns immediately signed out),
             // so the guest seed must not wait on a mode it can
             // never act on.
-            return
+            //
+            // Push-only exception (Codex R9): a recorded sync base
+            // state proves a cycle already completed here, and —
+            // the synced marker above being absent — every such
+            // cycle pushed THIS library up: the first-sync case,
+            // where Drive held no archive and the local library
+            // became it. (The only other base save is the
+            // post-merge one, which the marker always precedes.)
+            // Nothing was ever pulled and nothing is coming, so
+            // fall through to the freshness check instead of
+            // deferring a fresh account out of its seed forever.
+            if (SyncStore(db).loadBaseState().lastSyncAt == 0L) return
         }
         if (accountId != NotaDatabase.GUEST_ACCOUNT &&
             preferences.getGuestMoveOutcome(accountId) == null &&

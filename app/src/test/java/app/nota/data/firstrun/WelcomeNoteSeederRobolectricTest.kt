@@ -12,6 +12,7 @@ import app.nota.data.db.NotaDatabase
 import app.nota.data.db.installLibraryMeta
 import app.nota.data.preferences.PreferencesRepository
 import app.nota.data.repository.NoteRepository
+import app.nota.data.sync.SyncStore
 import app.nota.data.templates.TemplateRepository
 import java.io.File
 import java.nio.file.Files
@@ -250,8 +251,26 @@ class WelcomeNoteSeederRobolectricTest {
     }
 
     @Test
-    fun guestLibrary_syncModeOn_stillSeeds() = runBlocking {
-        // Codex R8: the sync deferral guards libraries a sync
+    fun pushOnlyFirstSync_seedStillPlants() = runBlocking {
+        // Codex R9: sync mode on, but the first cycle already ran
+        // and found no Drive archive — it pushed this (empty)
+        // library up and recorded a base state. Nothing was ever
+        // pulled, so the deferral must not starve a fresh account
+        // of its seed while sync stays on.
+        val stack = AccountStack()
+        stack.preferences.setDriveBackupMode(PreferencesRepository.DRIVE_MODE_SYNC)
+        SyncStore(stack.db).saveBaseState(SyncStore.BaseState(lastSyncAt = 1L))
+
+        stack.seeder.seedIfFreshInstall()
+
+        assertEquals(
+            listOf("Welcome to Nota"),
+            stack.db.noteDao().getAll().map { it.title },
+        )
+    }
+
+    @Test
+    fun guestLibrary_syncModeOn_stillSeeds() = runBlocking {        // Codex R8: the sync deferral guards libraries a sync
         // cycle could actually fill. The guest library is never
         // one — a cycle returns immediately while signed out — so
         // a device-global sync mode left on must not starve the
