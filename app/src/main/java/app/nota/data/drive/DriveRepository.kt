@@ -866,6 +866,12 @@ class DriveRepository(
                     hashes = outcome.newBaseHashes,
                 ),
             )
+            // First-run seed guard (PR #70, Codex R6): this library
+            // has now merged an existing Drive archive — even an
+            // empty one that changed nothing above — so it is a
+            // synced library, never a fresh install, whatever the
+            // note write generation and count still say.
+            provider.markLibrarySynced(uid)
             val conflicts = outcome.conflictTitles.size
             _syncStatus.value = SyncStatus.Synced(
                 now,

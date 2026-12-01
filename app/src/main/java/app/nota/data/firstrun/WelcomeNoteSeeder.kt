@@ -41,7 +41,10 @@ import java.util.Locale
  *   archive held NO notes is the one exception to that signal —
  *   it moves neither the generation nor the count — so
  *   applyBackup also records a restore marker beside the
- *   database file, and a marked library never seeds (Codex R5).
+ *   database file, and a sync cycle that merges an existing
+ *   Drive archive (even an empty one that changes nothing)
+ *   records a sync marker the same way. A marked library never
+ *   seeds (Codex R5, R6).
  *
  * One deliberate deferral: while Drive SYNC mode is on (a
  * device-global choice), an empty local library may be about to
@@ -113,14 +116,16 @@ class WelcomeNoteSeeder(
             preferences.setWelcomeSeedDone(accountId)
             return
         }
-        if (provider.libraryRestored(accountId)) {
-            // A backup restore landed in this database — even one
-            // whose archive held no notes, which moves neither the
-            // generation (its triggers fire per row; a zero-row
-            // wipe fires none) nor the count (Codex R5).
-            // applyBackup records the restore beside the database
-            // file; a restored library is not a fresh install, so
-            // settle the question for good.
+        if (provider.libraryRestored(accountId) || provider.librarySynced(accountId)) {
+            // This library came from elsewhere: a backup restore
+            // landed in it, or a sync cycle merged an existing
+            // Drive archive into it — including the notes-empty
+            // cases, which move neither the generation (its
+            // triggers fire per row; a zero-row wipe fires none)
+            // nor the count (Codex R5, R6). Both events record a
+            // marker beside the database file; a library from
+            // elsewhere is not a fresh install, so settle the
+            // question for good.
             preferences.setWelcomeSeedDone(accountId)
             return
         }

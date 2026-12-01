@@ -329,6 +329,17 @@ class BackupRepository(
                 )
             }
 
+            // First-run seed guard (PR #70, Codex R5/R6): record
+            // that a restore is being applied to this database,
+            // BEFORE any of it lands — whatever the archive holds
+            // (a notes-empty apply moves neither the notes write
+            // generation nor the note count) and however the apply
+            // ends: a process kill anywhere below must not leave a
+            // restored library looking fresh, and if the apply
+            // fails outright the marker merely suppresses a
+            // cosmetic seed. Fail closed.
+            provider.markLibraryRestored(accountId)
+
             // ---- Crafted-id filter (PR #55, Argon F-02): a note id
             // from an archive is data, not a trusted path segment —
             // it becomes a directory name under attachments/ and
@@ -551,13 +562,6 @@ class BackupRepository(
                 )
                 counts += MergeCounts(skipped = skippedTotal)
             }
-            // First-run seed guard (PR #70, Codex R5): record that
-            // a restore was applied to this database, whatever the
-            // archive held — a notes-empty apply moves neither the
-            // notes write generation nor the note count, and the
-            // welcome seeder reads this marker as proof the library
-            // is a restored one, never a fresh install.
-            provider.markLibraryRestored(accountId)
             counts
         }
 

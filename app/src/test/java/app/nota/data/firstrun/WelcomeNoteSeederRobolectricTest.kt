@@ -205,6 +205,24 @@ class WelcomeNoteSeederRobolectricTest {
     }
 
     @Test
+    fun syncedEmptyLibrary_noSeed() = runBlocking {
+        // Codex R6: a sync cycle that merged an existing but
+        // EMPTY Drive archive changed nothing locally — the
+        // generation and the count both stay at zero — yet the
+        // library is a synced one. DriveRepository records the
+        // sync marker where it saves the post-merge base state;
+        // here the marker is placed the same way and the seeder
+        // must treat the library as spoken for.
+        val stack = Stack()
+        stack.provider.markLibrarySynced(NotaDatabase.GUEST_ACCOUNT)
+
+        stack.seeder.seedIfFreshInstall()
+
+        assertEquals(0, stack.db.noteDao().countAll())
+        assertTrue(stack.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
+    }
+
+    @Test
     fun deletedSeed_doesNotResurrect() = runBlocking {
         val stack = Stack()
         stack.seeder.seedIfFreshInstall()

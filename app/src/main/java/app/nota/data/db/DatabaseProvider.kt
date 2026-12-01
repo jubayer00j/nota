@@ -116,6 +116,31 @@ class DatabaseProvider(
     fun libraryRestored(accountId: String): Boolean =
         restoredMarkerFile(accountId).exists()
 
+    private fun syncedMarkerFile(accountId: String): java.io.File {
+        val dbFile = appContext.getDatabasePath(NotaDatabase.databaseName(accountId))
+        return java.io.File(dbFile.parentFile, "firstrun_synced_" + dbFile.name)
+    }
+
+    /** Records that [accountId]'s library has merged an existing
+     *  Drive archive in a sync cycle (called by DriveRepository
+     *  where it saves the post-merge base state) — including a
+     *  valid EMPTY archive that changed nothing locally, which
+     *  moves neither the write generation nor the note count
+     *  (Codex R6). The welcome seeder reads it through
+     *  [librarySynced]: a synced library is not a fresh install. */
+    fun markLibrarySynced(accountId: String) {
+        runCatching {
+            val marker = syncedMarkerFile(accountId)
+            marker.parentFile?.mkdirs()
+            marker.createNewFile()
+        }
+    }
+
+    /** Whether [accountId]'s library has ever merged an existing
+     *  Drive archive in a sync cycle. */
+    fun librarySynced(accountId: String): Boolean =
+        syncedMarkerFile(accountId).exists()
+
     private fun recordDatabaseFileExistence(accountId: String) {
         databaseFileExistedAtBuild.computeIfAbsent(accountId) {
             val dbFile = appContext.getDatabasePath(NotaDatabase.databaseName(accountId))
@@ -140,6 +165,7 @@ class DatabaseProvider(
                         // previous, deleted incarnation of this
                         // database file — the new one starts clean.
                         restoredMarkerFile(accountId).delete()
+                        syncedMarkerFile(accountId).delete()
                     }
                     false
                 }
