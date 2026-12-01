@@ -39,14 +39,19 @@ import java.util.Locale
  *   guest→account copy all write notes, so a restored or synced
  *   library can never be seeded after the fact.
  *
- * One deliberate deferral: while Drive SYNC is armed for the
- * active account (sync mode on + this device holds the account's
- * grant), an empty local library may be moments away from a pull
- * that fills it. Seeding then would inject the welcome note into
- * the synced library and push it to the cloud copy, so the check
- * returns WITHOUT latching the flag: once the pull lands, the
- * generation check above settles the question permanently; if
- * sync is turned off again, a later launch may still seed.
+ * One deliberate deferral: while Drive SYNC mode is on (a
+ * device-global choice), an empty local library may be about to
+ * be filled by a pull. A startup sync cycle needs no stored
+ * grant to get one going: it can request consent and pull an
+ * existing archive for the signed-in account, and its
+ * ensureAccess writes the grant flag itself once it holds a
+ * token — so the deferral keys on the MODE alone, never on the
+ * grant (Codex R4). Seeding while a pull may be coming would
+ * inject the welcome note into the synced library and push it
+ * to the cloud copy, so the check returns WITHOUT latching the
+ * flag: once the pull lands, the generation check above settles
+ * the question permanently; if sync is turned off again, a
+ * later launch may still seed.
  *
  * The account is pinned for the whole operation, the import
  * engine's discipline (Codex R1): the (accountId, database) pair
@@ -104,10 +109,8 @@ class WelcomeNoteSeeder(
             preferences.setWelcomeSeedDone(accountId)
             return
         }
-        if (preferences.driveBackupModeNow() == PreferencesRepository.DRIVE_MODE_SYNC &&
-            preferences.getDriveGrant(accountId)
-        ) {
-            // Sync-armed deferral (see the class doc): do not
+        if (preferences.driveBackupModeNow() == PreferencesRepository.DRIVE_MODE_SYNC) {
+            // Sync-mode deferral (see the class doc): do not
             // latch — the pull, or sync being turned off, settles
             // this on a later launch.
             return

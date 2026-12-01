@@ -259,12 +259,19 @@ class WelcomeNoteSeederRobolectricTest {
     @Test
     fun syncArmed_seedDeferredUntilSyncOff() = runBlocking {
         val stack = Stack()
-        // Sync mode on + this device holding the account's grant:
-        // an empty library may be about to be filled by a pull, so
-        // nothing is planted — and nothing is latched either.
+        // Sync MODE on is enough to defer — no Drive grant needed
+        // (Codex R4): a startup sync cycle can request consent
+        // and pull an existing archive into this empty library,
+        // and ensureAccess writes the grant itself once it holds
+        // a token. Nothing is planted and nothing is latched.
         stack.preferences.setDriveBackupMode(PreferencesRepository.DRIVE_MODE_SYNC)
-        stack.preferences.setDriveGrant(NotaDatabase.GUEST_ACCOUNT, true)
 
+        stack.seeder.seedIfFreshInstall()
+        assertEquals(0, stack.db.noteDao().countAll())
+        assertFalse(stack.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
+
+        // Holding the grant as well changes nothing.
+        stack.preferences.setDriveGrant(NotaDatabase.GUEST_ACCOUNT, true)
         stack.seeder.seedIfFreshInstall()
         assertEquals(0, stack.db.noteDao().countAll())
         assertFalse(stack.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
