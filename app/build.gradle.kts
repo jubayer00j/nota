@@ -44,12 +44,25 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 59
-        versionName = "0.38.1"
+        versionName = "1.0.0"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // v1.0.0 release prep (SEC-01): R8 minification ON. Keep-rule
+            // discipline: AGP defaults (proguard-android-optimize.txt) +
+            // library consumer rules first; app/proguard-rules.pro holds
+            // only rules evidenced by the codebase audit recorded there
+            // (no name-based reflection on app classes, no serialization
+            // frameworks — JSON is hand-rolled org.json with string keys).
+            // shrinkResources is deliberately NOT enabled: it cannot be
+            // device-verified in CI, and the widget/RemoteViews + profile
+            // asset surface is not worth the strip risk for 1.0.0.
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 
