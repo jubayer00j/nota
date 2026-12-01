@@ -43,8 +43,8 @@ android {
         applicationId = "app.nota.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = "0.37.3"
+        versionCode = 55
+        versionName = "0.38.1"
     }
 
     buildTypes {
@@ -122,6 +122,7 @@ val notaUiTestClasses = listOf(
     "app.nota.feature.settings.ExtrasBundleUiTest",
     "app.nota.feature.ask.AskAuroraUiTest",
     "app.nota.feature.settings.WritingStatsUiTest",
+    "app.nota.feature.lock.LockScreenUiTest",
 )
 
 tasks.withType<Test>().configureEach {
