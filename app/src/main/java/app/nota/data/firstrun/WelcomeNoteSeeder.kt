@@ -195,11 +195,22 @@ class WelcomeNoteSeeder(
         // conclusion, so the flag latches when the transaction
         // returns; a rollback throws past the latch and the next
         // process start retries against settled evidence.
+        //
+        // The restore/sync markers are re-read INSIDE the
+        // transaction (Codex R10): an empty restore or a no-op
+        // merge completing between the checks above and this
+        // transaction moves neither note signal, but it does set
+        // its marker — and a library that gained a marker in the
+        // meantime is spoken for, so the plant is skipped (the
+        // latch below still applies: the marker settles the
+        // question permanently, exactly as the early check does).
         val noteDao = db.noteDao()
         val content = WelcomeNote.contentFor(locale)
         val pinnedRepository = NoteRepository(provider.pinnedTo(db, accountId))
         db.withTransaction {
-            val fresh = noteDao.getLibraryStampRow().writeGeneration == 0L &&
+            val fresh = !provider.libraryRestored(accountId) &&
+                !provider.librarySynced(accountId) &&
+                noteDao.getLibraryStampRow().writeGeneration == 0L &&
                 noteDao.countAll() == 0
             if (fresh) {
                 pinnedRepository.createRichNote(
