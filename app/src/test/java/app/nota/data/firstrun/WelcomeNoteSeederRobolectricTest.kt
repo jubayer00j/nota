@@ -3,11 +3,13 @@ package app.nota.data.firstrun
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import app.nota.data.attachments.AttachmentStore
+import app.nota.data.auth.GuestMovePolicy
 import app.nota.data.backup.BackupRepository
 import app.nota.data.backup.RestoreMode
 import app.nota.data.db.DatabaseProvider
 import app.nota.data.db.FolderEntity
 import app.nota.data.db.NotaDatabase
+import app.nota.data.db.installLibraryMeta
 import app.nota.data.preferences.PreferencesRepository
 import app.nota.data.repository.NoteRepository
 import app.nota.data.templates.TemplateRepository
@@ -55,6 +57,10 @@ import org.robolectric.annotation.Config
 class WelcomeNoteSeederRobolectricTest {
 
     private val dbs = mutableListOf<NotaDatabase>()
+
+    private companion object {
+        const val TEST_UID = "uid-first-run-test"
+    }
 
     @After
     fun tearDown() {
@@ -220,6 +226,46 @@ class WelcomeNoteSeederRobolectricTest {
 
         assertEquals(0, stack.db.noteDao().countAll())
         assertTrue(stack.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
+    }
+
+    @Test
+    fun guestMovePending_seedDeferredUntilDeclined() = runBlocking {
+        // Codex R7: a signed-in account whose guest→account copy
+        // offer is still unanswered, while the guest library holds
+        // notes an accept would copy in. Seeding must wait: the
+        // accept would land the user's prior notes around a seed
+        // planted meanwhile. A decline frees the next check.
+        val context = RuntimeEnvironment.getApplication()
+        val accountDb = Room.inMemoryDatabaseBuilder(context, NotaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+            .also { dbs += it }
+        installLibraryMeta(accountDb.openHelper.writableDatabase)
+        val provider = DatabaseProvider(context, TEST_UID, accountDb)
+        val preferences = scratchPreferences()
+        val seeder = WelcomeNoteSeeder(provider, preferences, Locale.US)
+
+        // The guest library holds a note (written through an
+        // additional handle on the same provider, as production
+        // reads it).
+        val guestDb = provider.openAdditional(NotaDatabase.GUEST_ACCOUNT)
+        try {
+            NoteRepository(provider.pinnedTo(guestDb, NotaDatabase.GUEST_ACCOUNT))
+                .createNote(title = "Guest note", plainBody = "written before sign-in")
+        } finally {
+            provider.closeAdditional(guestDb)
+        }
+
+        seeder.seedIfFreshInstall()
+        assertEquals(0, accountDb.noteDao().countAll())
+        assertFalse(preferences.isWelcomeSeedDone(TEST_UID))
+
+        preferences.setGuestMoveOutcome(TEST_UID, GuestMovePolicy.OUTCOME_DECLINED)
+        seeder.seedIfFreshInstall()
+        assertEquals(
+            listOf("Welcome to Nota"),
+            accountDb.noteDao().getAll().map { it.title },
+        )
     }
 
     @Test

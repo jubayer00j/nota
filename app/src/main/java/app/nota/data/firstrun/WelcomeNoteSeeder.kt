@@ -60,6 +60,17 @@ import java.util.Locale
  * the question permanently; if sync is turned off again, a
  * later launch may still seed.
  *
+ * A second deferral of the same shape (Codex R7): while the
+ * guest→account copy offer for the active account is still
+ * unanswered AND the guest library holds notes, an accept —
+ * possibly launches away — would copy the user's prior notes
+ * into this empty account library, and a seed planted meanwhile
+ * would end up sitting among them. The check mirrors
+ * GuestMovePolicy.shouldOffer exactly (guest notes present, no
+ * recorded outcome for the account) and likewise returns
+ * WITHOUT latching: an accept settles it through the
+ * generation, a decline frees a later launch to seed.
+ *
  * The account is pinned for the whole operation, the import
  * engine's discipline (Codex R1): the (accountId, database) pair
  * is captured inside the provider's switch monitor — a tiny
@@ -135,6 +146,18 @@ class WelcomeNoteSeeder(
             // this on a later launch.
             return
         }
+        if (accountId != NotaDatabase.GUEST_ACCOUNT &&
+            preferences.getGuestMoveOutcome(accountId) == null &&
+            guestNoteCount() > 0
+        ) {
+            // Guest-move deferral (Codex R7, see the class doc):
+            // the guest→account copy offer for this account is
+            // still unanswered and the guest library holds notes
+            // an accept would copy in. Do not latch — the accept
+            // lands notes (the generation settles it), and a
+            // decline frees a later launch to seed.
+            return
+        }
         // Atomic freshness + plant (Codex R3, see the class doc):
         // the evidence reads and the insert share one transaction
         // on the pinned database, and the pinned repository's own
@@ -158,4 +181,20 @@ class WelcomeNoteSeeder(
         }
         preferences.setWelcomeSeedDone(accountId)
     }
+
+    /** Notes in the GUEST library, read the way the guest-move
+     *  offer reads them (GuestLibraryTransfer.guestNoteCount):
+     *  through an additional handle on the guest database. Only
+     *  called for a signed-in account whose move offer is still
+     *  unanswered. A read failure reads as zero — the same
+     *  failure semantics as the offer's own evaluation, which
+     *  would show no offer (and allow no accept) either. */
+    private suspend fun guestNoteCount(): Int = runCatching {
+        val guest = provider.openAdditional(NotaDatabase.GUEST_ACCOUNT)
+        try {
+            guest.noteDao().countAll()
+        } finally {
+            provider.closeAdditional(guest)
+        }
+    }.getOrDefault(0)
 }
