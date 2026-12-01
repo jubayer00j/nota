@@ -52,8 +52,21 @@ class DatabaseProvider(
      * initialised to zero by its migration, with its history
      * already gone) necessarily does. The welcome seeder treats
      * "file already existed" as proof the library is not a fresh
-     * install. Accounts never built in this process read as
-     * existed (fail closed — freshness must be proven, not assumed).
+     * install.
+     *
+     * The record is backed by a persisted birth marker (Codex R2):
+     * a build that finds NO database file writes an empty
+     * `firstrun_born_<database name>` marker beside it, at build
+     * time — before any seeder runs. A later process whose library
+     * file now exists (created by the first process, which may
+     * have died before its seeder concluded) still reads the
+     * marker and knows the library was born fresh; a pre-existing
+     * file WITHOUT a marker can only be an upgraded install's.
+     * The marker name deliberately does not start with `nota_`, so
+     * [existingAccountIds]' directory scan never mistakes it for
+     * an account. Accounts never built in this process and without
+     * a marker read as existed (fail closed — freshness must be
+     * proven, not assumed).
      */
     private val databaseFileExistedAtBuild =
         java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -70,17 +83,44 @@ class DatabaseProvider(
         }
     }
 
+    private fun bornMarkerFile(accountId: String): java.io.File {
+        val dbFile = appContext.getDatabasePath(NotaDatabase.databaseName(accountId))
+        return java.io.File(dbFile.parentFile, "firstrun_born_" + dbFile.name)
+    }
+
     private fun recordDatabaseFileExistence(accountId: String) {
         databaseFileExistedAtBuild.computeIfAbsent(accountId) {
-            appContext.getDatabasePath(NotaDatabase.databaseName(accountId)).exists()
+            val dbFile = appContext.getDatabasePath(NotaDatabase.databaseName(accountId))
+            when {
+                // Born fresh in the seeder era, proven by the
+                // marker an earlier build persisted.
+                bornMarkerFile(accountId).exists() -> false
+                // A file with no birth marker predates the seeder:
+                // an upgraded install.
+                dbFile.exists() -> true
+                // No file, no marker: genuinely new — claim the
+                // birth NOW, at build time, so the fact survives
+                // this process dying before the seeder runs. A
+                // failed marker write fails closed (the account
+                // reads as pre-existing next time).
+                else -> {
+                    runCatching {
+                        val marker = bornMarkerFile(accountId)
+                        marker.parentFile?.mkdirs()
+                        marker.createNewFile()
+                    }
+                    false
+                }
+            }
         }
     }
 
     /** Whether [accountId]'s database file already existed when
      *  this process first built it (see the map above). True for
-     *  accounts this process never built. */
+     *  accounts this process never built and that carry no birth
+     *  marker. */
     fun databaseFileExistedAtBuild(accountId: String): Boolean =
-        databaseFileExistedAtBuild[accountId] ?: true
+        databaseFileExistedAtBuild[accountId] ?: !bornMarkerFile(accountId).exists()
 
     @Volatile
     var current: NotaDatabase =
@@ -131,7 +171,10 @@ class DatabaseProvider(
      */
     fun openAdditional(accountId: String): NotaDatabase =
         if (accountId == _accountId.value) current
-        else NotaDatabase.build(appContext, accountId)
+        else {
+            recordDatabaseFileExistence(accountId)
+            NotaDatabase.build(appContext, accountId)
+        }
 
     /**
      * Opens a DEDICATED handle on [accountId]'s database file —
@@ -144,8 +187,10 @@ class DatabaseProvider(
      * engine's finish ran on one for Codex R7-F2; since R8 the whole
      * import run uses [openDedicatedOnSameFileAs] instead.)
      */
-    fun openDedicated(accountId: String): NotaDatabase =
-        NotaDatabase.build(appContext, accountId)
+    fun openDedicated(accountId: String): NotaDatabase {
+        recordDatabaseFileExistence(accountId)
+        return NotaDatabase.build(appContext, accountId)
+    }
 
     /**
      * Opens a DEDICATED handle on the same database FILE as [db] —

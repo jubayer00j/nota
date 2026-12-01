@@ -17,15 +17,19 @@ import java.util.Locale
  *   latched the first time this runs to a conclusion for an
  *   account, so a user who deletes the seed — or deletes every
  *   note — never sees it planted again;
- * - the account's database FILE must not have existed when this
- *   process first built it ([DatabaseProvider.databaseFileExistedAtBuild]).
- *   A fresh install's file cannot exist yet; any upgraded
- *   install's file necessarily does — including the one case the
+ * - the account's database must have been BORN in this build's
+ *   era, proven by the persisted birth marker
+ *   ([DatabaseProvider.databaseFileExistedAtBuild]): a build that
+ *   finds no database file writes the marker at build time, so a
+ *   fresh install stays provably fresh even if its first process
+ *   dies before this seeder concludes, while any upgraded
+ *   install's file — which necessarily predates the marker —
+ *   marks it ineligible forever. That includes the one case the
  *   generation below cannot see: a library upgraded from schema 8
  *   or earlier whose notes were all permanently deleted before
  *   the upgrade, which MIGRATION_8_9 hands a write generation of
  *   zero and an empty table, exactly like a fresh install. The
- *   file's age is the surviving evidence of that prior use;
+ *   marker is the surviving evidence of that prior use;
  * - the library write generation (schema v9's `library_meta`
  *   counter, bumped by SQLite triggers on ANY notes insert /
  *   update / delete) must still be zero, and the notes table must

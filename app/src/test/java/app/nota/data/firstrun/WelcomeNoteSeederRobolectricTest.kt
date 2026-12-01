@@ -225,6 +225,38 @@ class WelcomeNoteSeederRobolectricTest {
     }
 
     @Test
+    fun killedFirstProcess_freshLibraryStillSeeds() = runBlocking {
+        // Codex R2: the birth marker is written at BUILD time, so
+        // a fresh install whose first process dies after another
+        // startup task has created the database file — but before
+        // the seeder ever concluded — is still provably fresh on
+        // the next process start, and seeds then.
+        val context = RuntimeEnvironment.getApplication()
+        val account = "seedborn" + System.nanoTime()
+
+        // Process 1: the provider builds the account (marker
+        // written, no file yet), some startup task creates the
+        // file, and the process "dies" (instance closed) with the
+        // seeder never run.
+        val first = DatabaseProvider(context, account)
+        assertFalse(first.databaseFileExistedAtBuild(account))
+        assertEquals(0, first.current.noteDao().countAll())
+        first.current.close()
+
+        // Process 2: the file now exists, but the marker proves
+        // the birth — the library seeds as a fresh install should.
+        val second = DatabaseProvider(context, account)
+        assertFalse(second.databaseFileExistedAtBuild(account))
+        val seeder = WelcomeNoteSeeder(second, scratchPreferences(), Locale.US)
+        seeder.seedIfFreshInstall()
+        assertEquals(
+            listOf("Welcome to Nota"),
+            second.current.noteDao().getAll().map { it.title },
+        )
+        second.current.close()
+    }
+
+    @Test
     fun syncArmed_seedDeferredUntilSyncOff() = runBlocking {
         val stack = Stack()
         // Sync mode on + this device holding the account's grant:
