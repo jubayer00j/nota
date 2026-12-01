@@ -523,6 +523,13 @@ interface NoteDao {
     )
     suspend fun getLibraryStampRow(): LibraryStampRow
 
+    /** First-run polish: the raw note count, trashed and archived
+     *  rows included — the welcome seeder's existence half of the
+     *  freshness check (its other half is the write generation
+     *  above, which also remembers notes that are already gone). */
+    @Query("SELECT COUNT(*) FROM notes")
+    suspend fun countAll(): Int
+
     /** Search Quality Pass: the scoring corpus for the substring
      *  fallback — every note keyword search may surface, with the
      *  text the scorer reads. Locked notes ride along (their

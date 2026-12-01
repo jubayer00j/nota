@@ -1,0 +1,209 @@
+package app.nota.data.firstrun
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room.Room
+import app.nota.data.attachments.AttachmentStore
+import app.nota.data.backup.BackupRepository
+import app.nota.data.backup.RestoreMode
+import app.nota.data.db.DatabaseProvider
+import app.nota.data.db.NotaDatabase
+import app.nota.data.preferences.PreferencesRepository
+import app.nota.data.repository.NoteRepository
+import app.nota.data.templates.TemplateRepository
+import java.io.File
+import java.nio.file.Files
+import java.util.Locale
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * First-run polish: the welcome seed's planting rules.
+ *
+ * The seeder may plant exactly once per library, and only into a
+ * library that is genuinely fresh — empty AND never written to.
+ * These tests pin the four promises: (a) a fresh empty database
+ * gets the seed, as an ordinary searchable note; (b) a library
+ * with notes, a library that HAD notes, and a library filled by
+ * a real backup restore never do; (c) deleting the seed does not
+ * resurrect it; (d) the seed's language follows the device
+ * locale (Bengali for bn, English otherwise). The sync-armed
+ * deferral is pinned too: while a sync pull may be about to fill
+ * an empty library, nothing is planted and nothing is latched.
+ *
+ * Harness: in-memory Room per stack (the
+ * NoteRepositoryRobolectricTest pattern; DatabaseProvider.forDatabase
+ * installs the library-meta generation machinery a prebuilt
+ * database otherwise lacks) plus a scratch preferences store per
+ * test (the PreferencesScreenshotProtectionTest pattern), so no
+ * state leaks between tests or into the app store.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class WelcomeNoteSeederRobolectricTest {
+
+    private val dbs = mutableListOf<NotaDatabase>()
+
+    @After
+    fun tearDown() {
+        dbs.forEach { it.close() }
+    }
+
+    private inner class Stack(locale: Locale = Locale.US) {
+        val context = RuntimeEnvironment.getApplication()
+        val db: NotaDatabase = Room.inMemoryDatabaseBuilder(context, NotaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+            .also { dbs += it }
+        val provider: DatabaseProvider = DatabaseProvider.forDatabase(context, db)
+        val repository = NoteRepository(provider)
+        val preferences: PreferencesRepository = run {
+            val dir = Files.createTempDirectory("nota-seed-prefs").toFile()
+            val store = PreferenceDataStoreFactory.create(
+                produceFile = { File(dir, "nota_preferences.preferences_pb") },
+            )
+            PreferencesRepository(store)
+        }
+        val seeder = WelcomeNoteSeeder(provider, repository, preferences, locale)
+        val backup = BackupRepository(
+            context,
+            provider,
+            TemplateRepository(context),
+            AttachmentStore(context, provider),
+        )
+    }
+
+    @Test
+    fun freshEmptyDatabase_seedAppearsOnce_andIsAnOrdinarySearchableNote() = runBlocking {
+        val stack = Stack()
+
+        stack.seeder.seedIfFreshInstall()
+        // A second run (the next process start) plants nothing more.
+        stack.seeder.seedIfFreshInstall()
+
+        val notes = stack.db.noteDao().getAll()
+        assertEquals(1, notes.size)
+        val seed = notes.single()
+        assertEquals("Welcome to Nota", seed.title)
+        assertTrue(seed.plainText.contains("You don't need an account to use it"))
+        assertTrue(seed.plainText.contains("This note is yours."))
+        // Ordinary in every field the app checks: not locked,
+        // pinned, archived, trashed or a daily note.
+        assertFalse(seed.locked)
+        assertFalse(seed.pinned)
+        assertFalse(seed.archived)
+        assertEquals(null, seed.trashedAt)
+        assertEquals(null, seed.dailyDate)
+        assertEquals(null, seed.folderId)
+        // Searchable like any note (its FTS row exists).
+        assertEquals(
+            listOf(seed.id),
+            stack.repository.searchNotes("notebook").map { it.id },
+        )
+    }
+
+    @Test
+    fun existingNotes_noSeed() = runBlocking {
+        val stack = Stack()
+        val mine = stack.repository.createNote(title = "Mine", plainBody = "already here")
+
+        stack.seeder.seedIfFreshInstall()
+
+        val notes = stack.db.noteDao().getAll()
+        assertEquals(listOf(mine.id), notes.map { it.id })
+    }
+
+    @Test
+    fun libraryThatHadNotes_noSeed() = runBlocking {
+        val stack = Stack()
+        // A library whose only note was permanently deleted is
+        // EMPTY but not fresh: the write generation remembers it.
+        // This is the state a restore-then-delete (or any prior
+        // use) leaves behind, and it must never gain a seed.
+        val gone = stack.repository.createNote(title = "Gone", plainBody = "was here")
+        stack.repository.deletePermanently(gone)
+        assertEquals(0, stack.db.noteDao().countAll())
+
+        stack.seeder.seedIfFreshInstall()
+
+        assertEquals(0, stack.db.noteDao().countAll())
+    }
+
+    @Test
+    fun restoredLibrary_noSeed() = runBlocking {
+        // Export a real library, restore it into a fresh database
+        // through the production restore path, then seed: the
+        // restored library keeps exactly its own notes.
+        val source = Stack()
+        source.repository.createNote(title = "Real note", plainBody = "from the old phone")
+        val exported = File.createTempFile("seed-restore", ".zip")
+        source.backup.exportToFile(exported, null)
+
+        val target = Stack()
+        target.backup.restore(exported, null, RestoreMode.REPLACE)
+        target.seeder.seedIfFreshInstall()
+
+        val notes = target.db.noteDao().getAll()
+        assertEquals(listOf("Real note"), notes.map { it.title })
+    }
+
+    @Test
+    fun deletedSeed_doesNotResurrect() = runBlocking {
+        val stack = Stack()
+        stack.seeder.seedIfFreshInstall()
+        val seed = stack.db.noteDao().getAll().single()
+
+        stack.repository.deletePermanently(seed)
+        stack.seeder.seedIfFreshInstall()
+
+        assertEquals(0, stack.db.noteDao().countAll())
+    }
+
+    @Test
+    fun bengaliLocale_bengaliSeed() = runBlocking {
+        val stack = Stack(locale = Locale("bn"))
+
+        stack.seeder.seedIfFreshInstall()
+
+        val seed = stack.db.noteDao().getAll().single()
+        assertEquals("Nota-তে স্বাগতম", seed.title)
+        assertTrue(seed.plainText.contains("আপনার ফোনেরই একটি নোটবুক"))
+        assertTrue(seed.plainText.contains("এই নোটটি এখন আপনার"))
+    }
+
+    @Test
+    fun contentSelection_bengaliForBn_englishOtherwise() {
+        assertEquals("Nota-তে স্বাগতম", WelcomeNote.contentFor(Locale("bn")).title)
+        assertEquals("Welcome to Nota", WelcomeNote.contentFor(Locale.US).title)
+        assertEquals("Welcome to Nota", WelcomeNote.contentFor(Locale.FRENCH).title)
+    }
+
+    @Test
+    fun syncArmed_seedDeferredUntilSyncOff() = runBlocking {
+        val stack = Stack()
+        // Sync mode on + this device holding the account's grant:
+        // an empty library may be about to be filled by a pull, so
+        // nothing is planted — and nothing is latched either.
+        stack.preferences.setDriveBackupMode(PreferencesRepository.DRIVE_MODE_SYNC)
+        stack.preferences.setDriveGrant(NotaDatabase.GUEST_ACCOUNT, true)
+
+        stack.seeder.seedIfFreshInstall()
+        assertEquals(0, stack.db.noteDao().countAll())
+        assertFalse(stack.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
+
+        // With sync off, the same still-fresh library seeds as usual.
+        stack.preferences.setDriveBackupMode(PreferencesRepository.DRIVE_MODE_OFF)
+        stack.seeder.seedIfFreshInstall()
+        assertEquals(
+            listOf("Welcome to Nota"),
+            stack.db.noteDao().getAll().map { it.title },
+        )
+    }
+}

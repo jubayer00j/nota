@@ -154,11 +154,21 @@ fun SearchScreen(
                 }
                 Spacer(Modifier.height(NotaSpacing.sm))
                 if (results.isEmpty()) {
-                    Text(
-                        "No notes match \"$query\".",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    // First-run polish (approved copy, 2026-12-01):
+                    // headline + guidance line, replacing the bare
+                    // "No notes match …" sentence.
+                    Column {
+                        Text(
+                            "No matching notes.",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Spacer(Modifier.height(NotaSpacing.xs))
+                        Text(
+                            "Try a different word or phrasing.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
                     // Search Quality Pass: ONE ranked list. Every
                     // card shows the match-window snippet with the

@@ -558,6 +558,26 @@ class PreferencesRepository internal constructor(
         safeEdit { this[guestMoveKey(uid)] = outcome }
     }
 
+    // ---- First-run welcome note ------------------------------------
+    // The seed decision's memory, per account like the guest-move
+    // outcome above: latched the first time the seeder concludes
+    // for an account (seeded, or the library proved it has/had
+    // notes), so the welcome note is planted at most once per
+    // library and never resurrects after the user deletes it.
+    // Device-local, never backed up (this store is not part of any
+    // backup payload) — a restored library is judged by its own
+    // contents, not by this flag.
+
+    private fun welcomeSeedKey(accountId: String) =
+        booleanPreferencesKey("welcome_seed_done_$accountId")
+
+    suspend fun isWelcomeSeedDone(accountId: String): Boolean =
+        dataStore.safeData.first()[welcomeSeedKey(accountId)] ?: false
+
+    suspend fun setWelcomeSeedDone(accountId: String) {
+        safeEdit { this[welcomeSeedKey(accountId)] = true }
+    }
+
     // ---- Phase 3b: Google Drive --------------------------------------
     // Device-local Drive state. NONE of this is ever backed up or
     // synced (settings never sync — spec §4.4 / 1.x D4): the backup

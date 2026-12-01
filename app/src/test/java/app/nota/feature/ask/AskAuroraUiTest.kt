@@ -223,10 +223,9 @@ class AskAuroraUiTest {
         val vm = readyViewModel()
         composeAsk(vm)
         awaitTrue("gate reaches READY") { vm.gate.value == AskGate.READY }
-        composeRule.onNodeWithText("Ask your notes anything.").assertIsDisplayed()
+        composeRule.onNodeWithText("Ask your own notes.").assertIsDisplayed()
         composeRule.onNodeWithText(
-            "Answers come from your notes only — and every answer " +
-                "shows the note it came from.",
+            "Every answer is pulled from your notes with citations to the exact passage—and if it isn't there, Nota will tell you.",
         ).assertIsDisplayed()
         // The hero scrolls on short windows (the Robolectric
         // display is one): scroll each chip into view first.
@@ -243,7 +242,7 @@ class AskAuroraUiTest {
         val vm = readyViewModel()
         composeAsk(vm, darkTheme = true)
         awaitTrue("gate reaches READY") { vm.gate.value == AskGate.READY }
-        composeRule.onNodeWithText("Ask your notes anything.").assertIsDisplayed()
+        composeRule.onNodeWithText("Ask your own notes.").assertIsDisplayed()
         composeRule.onNodeWithText("What's due this week?")
             .performScrollTo().assertIsDisplayed()
     }
