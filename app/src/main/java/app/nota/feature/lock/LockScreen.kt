@@ -20,6 +20,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -190,125 +191,141 @@ fun LockScreen(
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState())
-            .padding(NotaSpacing.lg),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // The Surface root is load-bearing, not decoration: it is
+    // what provides LocalContentColor (= onBackground for the
+    // background colour) to this screen. MaterialTheme alone does
+    // not provide it, so without a Surface ancestor the texts
+    // that pass no colour of their own — the brand wordmark and
+    // the "Nota is locked" title — fall back to
+    // LocalContentColor's default, Color.Black: invisible on the
+    // dark/OLED backgrounds, and merely ink-like on the light
+    // Paper background, which is how the bug hid. (Everything
+    // inside the credential Card was always safe — a Card is a
+    // Surface and provides its own content colour.)
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Spacer(Modifier.height(NotaSpacing.xxl))
-        // Same mark + wordmark as the Notes header (shared composable).
-        NotaBrandLockup(markSize = 40.dp)
-        Spacer(Modifier.height(NotaSpacing.lg))
-        Text("Nota is locked", style = MaterialTheme.typography.headlineSmall)
-        Spacer(Modifier.height(NotaSpacing.xs))
-        Text(
-            "Unlock to see your notes.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(NotaSpacing.lg))
+        Column(
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                .verticalScroll(rememberScrollState())
+                .padding(NotaSpacing.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(NotaSpacing.xxl))
+            // Same mark + wordmark as the Notes header (shared composable).
+            NotaBrandLockup(markSize = 40.dp)
+            Spacer(Modifier.height(NotaSpacing.lg))
+            Text("Nota is locked", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(NotaSpacing.xs))
+            Text(
+                "Unlock to see your notes.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(NotaSpacing.lg))
 
-        ShakeBox(shakeKey = shakeKey, modifier = Modifier.fillMaxWidth()) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = NotaSpacing.xs),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    Modifier.padding(NotaSpacing.md),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            ShakeBox(shakeKey = shakeKey, modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = NotaSpacing.xs),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (lockedOut) {
-                        LockoutCountdown(remainingSeconds = lockoutSeconds)
-                    } else {
-                        CredentialEntryForm(
-                            methods = settings.enabledMethods,
-                            selectedMethod = selectedMethod,
-                            onMethodSelected = {
-                                selectedMethod = it
-                                feedback = null
-                                patternError = false
-                            },
-                            onSubmit = { method, secret -> submit(method, secret) },
-                            submitLabel = "Unlock",
-                            resetKey = formResetKey,
-                            patternError = patternError,
-                            error = feedback != null || patternError,
-                            enabled = !verifying,
-                            onPatternTooShort = {
-                                feedback = "Pattern too short — connect at least 4 dots"
-                                patternError = true
-                                shakeKey++
-                            },
-                        )
-                        if (verifying) {
-                            Spacer(Modifier.height(NotaSpacing.sm))
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        }
-                        if (feedback != null) {
-                            Spacer(Modifier.height(NotaSpacing.sm))
-                            Text(
-                                feedback!!,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.semantics {
-                                    liveRegion = LiveRegionMode.Polite
+                    Column(
+                        Modifier.padding(NotaSpacing.md),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (lockedOut) {
+                            LockoutCountdown(remainingSeconds = lockoutSeconds)
+                        } else {
+                            CredentialEntryForm(
+                                methods = settings.enabledMethods,
+                                selectedMethod = selectedMethod,
+                                onMethodSelected = {
+                                    selectedMethod = it
+                                    feedback = null
+                                    patternError = false
+                                },
+                                onSubmit = { method, secret -> submit(method, secret) },
+                                submitLabel = "Unlock",
+                                resetKey = formResetKey,
+                                patternError = patternError,
+                                error = feedback != null || patternError,
+                                enabled = !verifying,
+                                onPatternTooShort = {
+                                    feedback = "Pattern too short — connect at least 4 dots"
+                                    patternError = true
+                                    shakeKey++
                                 },
                             )
-                        }
-                        val attemptsLeft = LOCKOUT_THRESHOLD - settings.failedAttempts
-                        if (settings.failedAttempts > 0 && attemptsLeft > 0) {
-                            Spacer(Modifier.height(NotaSpacing.xs))
-                            Text(
-                                if (attemptsLeft == 1) {
-                                    "1 attempt left before a temporary pause"
-                                } else {
-                                    "$attemptsLeft attempts left before a temporary pause"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
+                            if (verifying) {
+                                Spacer(Modifier.height(NotaSpacing.sm))
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            }
+                            if (feedback != null) {
+                                Spacer(Modifier.height(NotaSpacing.sm))
+                                Text(
+                                    feedback!!,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.semantics {
+                                        liveRegion = LiveRegionMode.Polite
+                                    },
+                                )
+                            }
+                            val attemptsLeft = LOCKOUT_THRESHOLD - settings.failedAttempts
+                            if (settings.failedAttempts > 0 && attemptsLeft > 0) {
+                                Spacer(Modifier.height(NotaSpacing.xs))
+                                Text(
+                                    if (attemptsLeft == 1) {
+                                        "1 attempt left before a temporary pause"
+                                    } else {
+                                        "$attemptsLeft attempts left before a temporary pause"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if (biometricReady && !lockedOut) {
-            Spacer(Modifier.height(NotaSpacing.lg))
-            // Large fingerprint target: the modern-app pattern — one
-            // obvious disc to tap, labelled, re-triggering the prompt
-            // through the same wrapper as the auto-prompt.
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    Modifier.size(64.dp).clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .clickable { showCryptoBiometric() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.Fingerprint,
-                        contentDescription = "Unlock with fingerprint",
-                        modifier = Modifier.size(32.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            if (biometricReady && !lockedOut) {
+                Spacer(Modifier.height(NotaSpacing.lg))
+                // Large fingerprint target: the modern-app pattern — one
+                // obvious disc to tap, labelled, re-triggering the prompt
+                // through the same wrapper as the auto-prompt.
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.size(64.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .clickable { showCryptoBiometric() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Fingerprint,
+                            contentDescription = "Unlock with fingerprint",
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Spacer(Modifier.height(NotaSpacing.xs))
+                    Text(
+                        "Use fingerprint",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Spacer(Modifier.height(NotaSpacing.xs))
-                Text(
-                    "Use fingerprint",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
+            Spacer(Modifier.height(NotaSpacing.lg))
         }
-        Spacer(Modifier.height(NotaSpacing.lg))
     }
 }
