@@ -170,6 +170,19 @@ jobs:
           # inject commands into this step (Codex R2 finding, PR #67).
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          # Fail closed on a moved tag (Codex R4, PR #67): --verify-tag
+          # (below) only proves a tag of this name EXISTS. If the tag was
+          # force-moved or deleted and recreated after package-release
+          # built from it, the release would attach those artifacts to a
+          # tag now pointing at different code. Resolve the tag to its
+          # commit (the commits API peels annotated tags) and require it
+          # to still be the commit this run packaged ($GITHUB_SHA); a
+          # deleted tag 404s here and fails the step the same way.
+          resolved_sha="$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)"
+          if [ "$resolved_sha" != "$GITHUB_SHA" ]; then
+            echo "Tag $RELEASE_TAG now resolves to $resolved_sha, not the packaged commit $GITHUB_SHA — aborting publish."
+            exit 1
+          fi
           # --verify-tag (Codex R2, PR #67): fail if the tag was deleted
           # mid-run instead of letting gh recreate it from the default
           # branch and publishing artifacts built from different code.
