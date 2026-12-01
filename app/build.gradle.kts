@@ -43,25 +43,23 @@ android {
         applicationId = "app.nota.notes"
         minSdk = 26
         targetSdk = 36
-        // DIAGNOSTIC BUILD ONLY (diag/fingerprint-instrumentation):
-        // vc55 / 1.0.0-diag1 so the build installs OVER the vc54 RC
-        // and is recognisable in Settings. Release config unchanged.
-        versionCode = 55
-        versionName = "1.0.0-diag1"
+        // DIAGNOSTIC BUILD ONLY (diag/fingerprint-r8-test):
+        // vc56 / 1.0.0-nominify so the build installs OVER the vc55 diag1
+        // build and is recognisable in Settings. Minify OFF: this build
+        // is the R8 experiment — identical logging to diag1, unminified.
+        versionCode = 56
+        versionName = "1.0.0-nominify"
     }
 
     buildTypes {
         release {
-            // v1.0.0 release prep (SEC-01): R8 minification ON. Keep-rule
-            // discipline: AGP defaults (proguard-android-optimize.txt) +
-            // library consumer rules first; app/proguard-rules.pro holds
-            // only rules evidenced by the codebase audit recorded there
-            // (no name-based reflection on app classes, no serialization
-            // frameworks — JSON is hand-rolled org.json with string keys).
-            // shrinkResources is deliberately NOT enabled: it cannot be
-            // device-verified in CI, and the widget/RemoteViews + profile
-            // asset surface is not worth the strip risk for 1.0.0.
-            isMinifyEnabled = true
+            // DIAGNOSTIC BUILD ONLY (diag/fingerprint-r8-test): R8
+            // experiment — minify OFF to test whether minification is
+            // what killed fingerprint enrolment on the v1.0.0 RC. The
+            // proguard-rules.pro file stays in place but is inert while
+            // minify is off (proguardFiles below is only consumed by
+            // the minify step). Everything else identical to diag1.
+            isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
