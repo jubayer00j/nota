@@ -140,7 +140,11 @@ jobs:
   # this job entirely.
   publish-release:
     needs: package-release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Event must be a tag PUSH, not merely a tag ref (Codex R5, PR #67):
+    # workflow_dispatch can be run against a tag, which sets github.ref
+    # to refs/tags/v* without any push — a manual packaging run must
+    # never publish a release.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
