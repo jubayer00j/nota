@@ -93,6 +93,27 @@ class WelcomeNoteSeederRobolectricTest {
         )
     }
 
+    /** A signed-in account's stack: same harness as [Stack], but
+     *  the provider's active account is [TEST_UID] (the raw
+     *  constructor + explicit installLibraryMeta are what
+     *  forDatabase does for the guest). */
+    private inner class AccountStack(locale: Locale = Locale.US) {
+        val context = RuntimeEnvironment.getApplication()
+        val db: NotaDatabase = Room.inMemoryDatabaseBuilder(context, NotaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+            .also { dbs += it }
+        val provider: DatabaseProvider
+        val preferences: PreferencesRepository = scratchPreferences()
+        val seeder: WelcomeNoteSeeder
+
+        init {
+            installLibraryMeta(db.openHelper.writableDatabase)
+            provider = DatabaseProvider(context, TEST_UID, db)
+            seeder = WelcomeNoteSeeder(provider, preferences, locale)
+        }
+    }
+
     @Test
     fun freshEmptyDatabase_seedAppearsOnce_andIsAnOrdinarySearchableNote() = runBlocking {
         val stack = Stack()
@@ -229,42 +250,52 @@ class WelcomeNoteSeederRobolectricTest {
     }
 
     @Test
+    fun guestLibrary_syncModeOn_stillSeeds() = runBlocking {
+        // Codex R8: the sync deferral guards libraries a sync
+        // cycle could actually fill. The guest library is never
+        // one — a cycle returns immediately while signed out — so
+        // a device-global sync mode left on must not starve the
+        // guest seed.
+        val stack = Stack()
+        stack.preferences.setDriveBackupMode(PreferencesRepository.DRIVE_MODE_SYNC)
+
+        stack.seeder.seedIfFreshInstall()
+
+        assertEquals(
+            listOf("Welcome to Nota"),
+            stack.db.noteDao().getAll().map { it.title },
+        )
+    }
+
+    @Test
     fun guestMovePending_seedDeferredUntilDeclined() = runBlocking {
         // Codex R7: a signed-in account whose guest→account copy
         // offer is still unanswered, while the guest library holds
         // notes an accept would copy in. Seeding must wait: the
         // accept would land the user's prior notes around a seed
         // planted meanwhile. A decline frees the next check.
-        val context = RuntimeEnvironment.getApplication()
-        val accountDb = Room.inMemoryDatabaseBuilder(context, NotaDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
-            .also { dbs += it }
-        installLibraryMeta(accountDb.openHelper.writableDatabase)
-        val provider = DatabaseProvider(context, TEST_UID, accountDb)
-        val preferences = scratchPreferences()
-        val seeder = WelcomeNoteSeeder(provider, preferences, Locale.US)
+        val stack = AccountStack()
 
         // The guest library holds a note (written through an
         // additional handle on the same provider, as production
         // reads it).
-        val guestDb = provider.openAdditional(NotaDatabase.GUEST_ACCOUNT)
+        val guestDb = stack.provider.openAdditional(NotaDatabase.GUEST_ACCOUNT)
         try {
-            NoteRepository(provider.pinnedTo(guestDb, NotaDatabase.GUEST_ACCOUNT))
+            NoteRepository(stack.provider.pinnedTo(guestDb, NotaDatabase.GUEST_ACCOUNT))
                 .createNote(title = "Guest note", plainBody = "written before sign-in")
         } finally {
-            provider.closeAdditional(guestDb)
+            stack.provider.closeAdditional(guestDb)
         }
 
-        seeder.seedIfFreshInstall()
-        assertEquals(0, accountDb.noteDao().countAll())
-        assertFalse(preferences.isWelcomeSeedDone(TEST_UID))
+        stack.seeder.seedIfFreshInstall()
+        assertEquals(0, stack.db.noteDao().countAll())
+        assertFalse(stack.preferences.isWelcomeSeedDone(TEST_UID))
 
-        preferences.setGuestMoveOutcome(TEST_UID, GuestMovePolicy.OUTCOME_DECLINED)
-        seeder.seedIfFreshInstall()
+        stack.preferences.setGuestMoveOutcome(TEST_UID, GuestMovePolicy.OUTCOME_DECLINED)
+        stack.seeder.seedIfFreshInstall()
         assertEquals(
             listOf("Welcome to Nota"),
-            accountDb.noteDao().getAll().map { it.title },
+            stack.db.noteDao().getAll().map { it.title },
         )
     }
 
@@ -366,7 +397,9 @@ class WelcomeNoteSeederRobolectricTest {
 
     @Test
     fun syncArmed_seedDeferredUntilSyncOff() = runBlocking {
-        val stack = Stack()
+        // A SIGNED-IN account (the guest library is never a sync
+        // target — Codex R8 — and has its own test below).
+        val stack = AccountStack()
         // Sync MODE on is enough to defer — no Drive grant needed
         // (Codex R4): a startup sync cycle can request consent
         // and pull an existing archive into this empty library,
@@ -376,13 +409,13 @@ class WelcomeNoteSeederRobolectricTest {
 
         stack.seeder.seedIfFreshInstall()
         assertEquals(0, stack.db.noteDao().countAll())
-        assertFalse(stack.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
+        assertFalse(stack.preferences.isWelcomeSeedDone(TEST_UID))
 
         // Holding the grant as well changes nothing.
-        stack.preferences.setDriveGrant(NotaDatabase.GUEST_ACCOUNT, true)
+        stack.preferences.setDriveGrant(TEST_UID, true)
         stack.seeder.seedIfFreshInstall()
         assertEquals(0, stack.db.noteDao().countAll())
-        assertFalse(stack.preferences.isWelcomeSeedDone(NotaDatabase.GUEST_ACCOUNT))
+        assertFalse(stack.preferences.isWelcomeSeedDone(TEST_UID))
 
         // With sync off, the same still-fresh library seeds as usual.
         stack.preferences.setDriveBackupMode(PreferencesRepository.DRIVE_MODE_OFF)

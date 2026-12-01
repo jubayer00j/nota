@@ -72,6 +72,11 @@ import java.util.Locale
  * WITHOUT latching: an accept settles it through the
  * generation, a decline frees a later launch to seed.
  *
+ * The sync deferral applies to signed-in accounts only (Codex
+ * R8): the guest library can never be a sync target — a cycle
+ * returns immediately while signed out — so a guest is never
+ * made to wait on the device-global mode.
+ *
  * The account is pinned for the whole operation, the import
  * engine's discipline (Codex R1): the (accountId, database) pair
  * is captured inside the provider's switch monitor — a tiny
@@ -141,10 +146,16 @@ class WelcomeNoteSeeder(
             preferences.setWelcomeSeedDone(accountId)
             return
         }
-        if (preferences.driveBackupModeNow() == PreferencesRepository.DRIVE_MODE_SYNC) {
+        if (accountId != NotaDatabase.GUEST_ACCOUNT &&
+            preferences.driveBackupModeNow() == PreferencesRepository.DRIVE_MODE_SYNC
+        ) {
             // Sync-mode deferral (see the class doc): do not
             // latch — the pull, or sync being turned off, settles
-            // this on a later launch.
+            // this on a later launch. Signed-in accounts only
+            // (Codex R8): a sync cycle cannot run for the guest
+            // library at all (it returns immediately signed out),
+            // so the guest seed must not wait on a mode it can
+            // never act on.
             return
         }
         if (accountId != NotaDatabase.GUEST_ACCOUNT &&
