@@ -251,25 +251,6 @@ class WelcomeNoteSeederRobolectricTest {
     }
 
     @Test
-    fun pushOnlyFirstSync_seedStillPlants() = runBlocking {
-        // Codex R9: sync mode on, but the first cycle already ran
-        // and found no Drive archive — it pushed this (empty)
-        // library up and recorded a base state. Nothing was ever
-        // pulled, so the deferral must not starve a fresh account
-        // of its seed while sync stays on.
-        val stack = AccountStack()
-        stack.preferences.setDriveBackupMode(PreferencesRepository.DRIVE_MODE_SYNC)
-        SyncStore(stack.db).saveBaseState(SyncStore.BaseState(lastSyncAt = 1L))
-
-        stack.seeder.seedIfFreshInstall()
-
-        assertEquals(
-            listOf("Welcome to Nota"),
-            stack.db.noteDao().getAll().map { it.title },
-        )
-    }
-
-    @Test
     fun guestLibrary_syncModeOn_stillSeeds() = runBlocking {        // Codex R8: the sync deferral guards libraries a sync
         // cycle could actually fill. The guest library is never
         // one — a cycle returns immediately while signed out — so
@@ -432,6 +413,16 @@ class WelcomeNoteSeederRobolectricTest {
 
         // Holding the grant as well changes nothing.
         stack.preferences.setDriveGrant(TEST_UID, true)
+        stack.seeder.seedIfFreshInstall()
+        assertEquals(0, stack.db.noteDao().countAll())
+        assertFalse(stack.preferences.isWelcomeSeedDone(TEST_UID))
+
+        // Neither does a recorded sync base from a push-only
+        // first cycle (Codex R9's proposed exception, rejected by
+        // R11): a past push proves nothing about the remote NOW —
+        // another device can have added notes since — so the
+        // deferral stands while sync is on.
+        SyncStore(stack.db).saveBaseState(SyncStore.BaseState(lastSyncAt = 1L))
         stack.seeder.seedIfFreshInstall()
         assertEquals(0, stack.db.noteDao().countAll())
         assertFalse(stack.preferences.isWelcomeSeedDone(TEST_UID))
