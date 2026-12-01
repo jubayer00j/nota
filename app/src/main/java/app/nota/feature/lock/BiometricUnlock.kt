@@ -331,6 +331,9 @@ fun showBiometricCryptoPrompt(
         BiometricPromptBackend.ANDROIDX -> AndroidXBiometricPromptExecutor
         BiometricPromptBackend.FRAMEWORK_FINGERPRINT -> FrameworkFingerprintPromptExecutor
     }
+    FpDiagLog.log(
+        "showBiometricCryptoPrompt: backend=${biometricPromptBackend()} title=\"$title\"",
+    )
     executor.authenticate(
         activity = activity,
         cipher = cipher,

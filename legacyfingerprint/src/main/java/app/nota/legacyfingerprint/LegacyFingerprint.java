@@ -4,6 +4,7 @@ import android.content.Context;
 import android.hardware.fingerprint.FingerprintManager;
 import android.os.CancellationSignal;
 import android.os.Handler;
+import android.util.Log;
 import javax.crypto.Cipher;
 
 /**
@@ -28,6 +29,10 @@ import javax.crypto.Cipher;
  * the decrypt proof — this bridge never reports a bare boolean.
  */
 public final class LegacyFingerprint {
+
+    // DIAGNOSTIC BUILD ONLY (diag/fingerprint-instrumentation):
+    // logcat mirror of the session lifecycle, tag NOTA-FPDIAG.
+    private static final String DIAG_TAG = "NOTA-FPDIAG";
 
     /** Events of one framework authentication session. */
     public interface Callback {
@@ -59,10 +64,15 @@ public final class LegacyFingerprint {
             Context context, Cipher cipher, Callback callback, Handler handler) {
         FingerprintManager manager = context.getSystemService(FingerprintManager.class);
         if (manager == null) {
+            Log.d(DIAG_TAG, "bridge: FingerprintManager service absent, returning null");
             return null;
         }
         CancellationSignal signal = new CancellationSignal();
+        Log.d(DIAG_TAG, "bridge: CancellationSignal created identity="
+                + System.identityHashCode(signal));
         try {
+            Log.d(DIAG_TAG, "bridge: about to call FingerprintManager.authenticate signal="
+                    + System.identityHashCode(signal));
             manager.authenticate(
                     new FingerprintManager.CryptoObject(cipher),
                     signal,
@@ -70,11 +80,15 @@ public final class LegacyFingerprint {
                     new FingerprintManager.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationError(int errorCode, CharSequence errString) {
+                            Log.d(DIAG_TAG, "bridge: framework onAuthenticationError code="
+                                    + errorCode + " msg=" + errString);
                             callback.onError(errorCode, errString);
                         }
 
                         @Override
                         public void onAuthenticationHelp(int helpCode, CharSequence helpString) {
+                            Log.d(DIAG_TAG, "bridge: framework onAuthenticationHelp code="
+                                    + helpCode + " msg=" + helpString);
                             callback.onHelp(helpCode, helpString);
                         }
 
@@ -82,16 +96,22 @@ public final class LegacyFingerprint {
                         public void onAuthenticationSucceeded(
                                 FingerprintManager.AuthenticationResult result) {
                             FingerprintManager.CryptoObject crypto = result.getCryptoObject();
+                            Log.d(DIAG_TAG, "bridge: framework onAuthenticationSucceeded crypto="
+                                    + (crypto != null));
                             callback.onSucceeded(crypto != null ? crypto.getCipher() : null);
                         }
 
                         @Override
                         public void onAuthenticationFailed() {
+                            Log.d(DIAG_TAG, "bridge: framework onAuthenticationFailed");
                             callback.onFailed();
                         }
                     },
                     handler);
+            Log.d(DIAG_TAG, "bridge: FingerprintManager.authenticate returned normally");
         } catch (RuntimeException e) {
+            Log.d(DIAG_TAG, "bridge: FingerprintManager.authenticate THREW "
+                    + e.getClass().getName() + ": " + e.getMessage());
             // PR #55 (Argon F-11): on flaky OEM sensor stacks
             // (API 26-27 is this bridge's whole territory) the
             // framework call itself can throw — a dying fingerprint

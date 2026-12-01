@@ -274,7 +274,19 @@ class AppLockBiometricStore(
     }
 
     /** Cipher for the ENABLING prompt (seal direction). */
-    fun sealCipherResult(): StepResult<Cipher> = keyProvider.sealCipherResult()
+    fun sealCipherResult(): StepResult<Cipher> {
+        val result = keyProvider.sealCipherResult()
+        // DIAGNOSTIC BUILD ONLY (diag/fingerprint-instrumentation).
+        when (result) {
+            is StepResult.Ok ->
+                app.nota.feature.lock.FpDiagLog.log("sealCipherResult: key/cipher ready OK")
+            is StepResult.Failed ->
+                app.nota.feature.lock.FpDiagLog.log(
+                    "sealCipherResult FAILED: ${result.userMessage}",
+                )
+        }
+        return result
+    }
 
     /** Cipher for an UNLOCK/verify prompt; Failed when no token exists. */
     suspend fun openCipherResult(): StepResult<Cipher> {

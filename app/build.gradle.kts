@@ -43,8 +43,11 @@ android {
         applicationId = "app.nota.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 54
-        versionName = "1.0.0"
+        // DIAGNOSTIC BUILD ONLY (diag/fingerprint-instrumentation):
+        // vc55 / 1.0.0-diag1 so the build installs OVER the vc54 RC
+        // and is recognisable in Settings. Release config unchanged.
+        versionCode = 55
+        versionName = "1.0.0-diag1"
     }
 
     buildTypes {

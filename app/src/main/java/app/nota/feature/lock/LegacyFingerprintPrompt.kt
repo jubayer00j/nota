@@ -275,6 +275,10 @@ object LegacyFingerprintPromptCoordinator {
     ) {
         val current = _activeRequest.value
         if (current != null && !current.finished) {
+            FpDiagLog.log(
+                "coordinator.begin REJECTED: request ${current.id} already open " +
+                    "(new title=\"$title\")",
+            )
             onError(
                 StepResult.Failed(
                     BiometricStep.PROMPT,
@@ -294,6 +298,7 @@ object LegacyFingerprintPromptCoordinator {
         )
         _activeRequest.value = request
         _uiState.value = request.stateMachine.state
+        FpDiagLog.log("coordinator.begin: request ${request.id} created, title=\"${request.title}\"")
     }
 
     private fun isCurrent(request: LegacyFingerprintPromptRequest): Boolean =
@@ -326,14 +331,24 @@ object LegacyFingerprintPromptCoordinator {
     }
 
     fun authenticationSucceeded(request: LegacyFingerprintPromptRequest, authorisedCipher: Cipher) {
-        if (!isCurrent(request)) return
+        if (!isCurrent(request)) {
+            FpDiagLog.log("coordinator.authenticationSucceeded IGNORED (stale request ${request.id})")
+            return
+        }
+        FpDiagLog.log("coordinator.authenticationSucceeded request ${request.id}")
         request.authorisedCipher = authorisedCipher
         request.stateMachine.succeeded()
         publish(request)
     }
 
     fun authenticationError(request: LegacyFingerprintPromptRequest, failure: StepResult.Failed) {
-        if (!isCurrent(request)) return
+        if (!isCurrent(request)) {
+            FpDiagLog.log("coordinator.authenticationError IGNORED (stale request ${request.id})")
+            return
+        }
+        FpDiagLog.log(
+            "coordinator.authenticationError request ${request.id}: \"${failure.userMessage}\"",
+        )
         if (failure.reason == "Cancelled") {
             // The framework ended the session itself (system cancel):
             // finish exactly like a user cancel.
@@ -348,6 +363,7 @@ object LegacyFingerprintPromptCoordinator {
     fun completeSuccess(request: LegacyFingerprintPromptRequest) {
         if (!isCurrent(request)) return
         val cipher = request.authorisedCipher ?: return
+        FpDiagLog.log("coordinator.completeSuccess request ${request.id}")
         request.finished = true
         _activeRequest.value = null
         _uiState.value = LegacyFingerprintPromptUiState()
@@ -358,12 +374,21 @@ object LegacyFingerprintPromptCoordinator {
     fun dismissError(request: LegacyFingerprintPromptRequest) {
         if (!isCurrent(request)) return
         val failure = request.stateMachine.state.failure ?: return
+        FpDiagLog.log(
+            "coordinator.dismissError request ${request.id} — WHO: ${FpDiagLog.stackSnippet()}",
+        )
         finishWithError(request, failure)
     }
 
     /** Cancel button / dismiss: cancel the real session, then report. */
     fun cancel(request: LegacyFingerprintPromptRequest) {
-        if (!isCurrent(request)) return
+        if (!isCurrent(request)) {
+            FpDiagLog.log("coordinator.cancel IGNORED (stale request ${request.id})")
+            return
+        }
+        FpDiagLog.log(
+            "coordinator.cancel() request ${request.id} — WHO: ${FpDiagLog.stackSnippet()}",
+        )
         val failure = StepResult.Failed(BiometricStep.PROMPT, "Cancelled")
         request.stateMachine.cancelled(failure)
         val action = request.cancelAction
@@ -378,6 +403,9 @@ object LegacyFingerprintPromptCoordinator {
     }
 
     private fun finishWithError(request: LegacyFingerprintPromptRequest, failure: StepResult.Failed) {
+        FpDiagLog.log(
+            "coordinator.finishWithError request ${request.id}: \"${failure.userMessage}\"",
+        )
         request.finished = true
         if (_activeRequest.value === request) _activeRequest.value = null
         _uiState.value = LegacyFingerprintPromptUiState()
@@ -414,13 +442,20 @@ internal class LegacyFingerprintAuthenticationSession(
     fun start(context: Context) {
         // The request may already have been cancelled/finished
         // before this effect ran; never start hardware for it.
-        if (request.finished) return
+        if (request.finished) {
+            FpDiagLog.log("session.start SKIPPED: request ${request.id} already finished")
+            return
+        }
         try {
+            FpDiagLog.log(
+                "session.start request ${request.id}: calling LegacyFingerprint.authenticate",
+            )
             val signal = LegacyFingerprint.authenticate(
                 context,
                 request.cipher,
                 object : LegacyFingerprint.Callback {
                     override fun onError(errorCode: Int, message: CharSequence) {
+                        FpDiagLog.log("callback onError code=$errorCode msg=\"$message\"")
                         LegacyFingerprintPromptCoordinator.authenticationError(
                             request,
                             legacyFingerprintPromptFailure(errorCode, message),
@@ -428,6 +463,7 @@ internal class LegacyFingerprintAuthenticationSession(
                     }
 
                     override fun onHelp(helpCode: Int, message: CharSequence) {
+                        FpDiagLog.log("callback onHelp code=$helpCode msg=\"$message\"")
                         if (helpCode == 0) return
                         LegacyFingerprintPromptCoordinator.authenticationHelp(
                             request,
@@ -436,6 +472,7 @@ internal class LegacyFingerprintAuthenticationSession(
                     }
 
                     override fun onSucceeded(cipher: Cipher?) {
+                        FpDiagLog.log("callback onSucceeded cipherPresent=${cipher != null}")
                         if (cipher != null) {
                             LegacyFingerprintPromptCoordinator.authenticationSucceeded(
                                 request,
@@ -453,23 +490,40 @@ internal class LegacyFingerprintAuthenticationSession(
                     }
 
                     override fun onFailed() {
+                        FpDiagLog.log("callback onFailed")
                         LegacyFingerprintPromptCoordinator.authenticationFailed(request)
                     }
                 },
                 Handler(Looper.getMainLooper()),
             )
             if (signal == null) {
+                FpDiagLog.log(
+                    "session.start: authenticate returned NULL signal " +
+                        "(service absent or authenticate threw — see callback/bridge log)",
+                )
                 LegacyFingerprintPromptCoordinator.authenticationError(
                     request,
                     legacyFingerprintPromptFailure(FINGERPRINT_ERROR_HW_NOT_PRESENT, null),
                 )
             } else {
+                FpDiagLog.log(
+                    "session.start: authenticate returned signal identity=" +
+                        "${System.identityHashCode(signal)}",
+                )
                 cancellationSignal = signal
                 LegacyFingerprintPromptCoordinator.attachSession(request) {
+                    FpDiagLog.log(
+                        "session cancelAction invoked: signal.cancel() identity=" +
+                            "${System.identityHashCode(signal)} — WHO: ${FpDiagLog.stackSnippet()}",
+                    )
                     signal.cancel()
                 }
+                FpDiagLog.log("session.start: cancelAction attached for request ${request.id}")
             }
         } catch (e: Exception) {
+            FpDiagLog.log(
+                "session.start THREW ${e.javaClass.name}: ${e.message}",
+            )
             LegacyFingerprintPromptCoordinator.authenticationError(
                 request,
                 StepResult.Failed(BiometricStep.PROMPT, stepReason(e)),
@@ -515,6 +569,10 @@ fun LegacyFingerprintPromptHost() {
     val isSuccess = phase == LegacyFingerprintPromptPhase.SUCCESS
     AlertDialog(
         onDismissRequest = {
+            FpDiagLog.log(
+                "dialog onDismissRequest (back/outside tap) phase=$phase " +
+                    "request ${active.id} — WHO: ${FpDiagLog.stackSnippet()}",
+            )
             when (phase) {
                 LegacyFingerprintPromptPhase.ERROR ->
                     LegacyFingerprintPromptCoordinator.dismissError(active)
@@ -600,6 +658,10 @@ fun LegacyFingerprintPromptHost() {
         dismissButton = {
             if (!isError && !isSuccess) {
                 TextButton(onClick = {
+                    FpDiagLog.log(
+                        "dialog Cancel BUTTON clicked phase=$phase request ${active.id} " +
+                            "— WHO: ${FpDiagLog.stackSnippet()}",
+                    )
                     LegacyFingerprintPromptCoordinator.cancel(active)
                 }) { Text(active.negativeButtonText) }
             }

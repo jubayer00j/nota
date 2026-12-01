@@ -37,6 +37,7 @@ import app.nota.data.security.AppLockSettings
 import app.nota.data.security.StepResult
 import app.nota.feature.lock.CredentialEntryForm
 import app.nota.feature.lock.CredentialSetupForm
+import app.nota.feature.lock.FpDiagLog
 import app.nota.feature.lock.biometricAvailability
 import app.nota.feature.lock.showBiometricCryptoPrompt
 import app.nota.ui.theme.NotaSpacing
@@ -123,6 +124,11 @@ fun SecuritySection(
     // 0.3.1 these were silent nulls / unchecked booleans, and the
     // toggle simply never turned on, with nothing to screenshot.
     var bioError by remember { mutableStateOf<String?>(null) }
+    // DIAGNOSTIC BUILD ONLY (diag/fingerprint-instrumentation): the
+    // current fingerprint attempt's event log, rendered under the
+    // Fingerprint row below. FpDiagLog is process state, so the log
+    // survives the prompt dialog closing.
+    val fpDiagLines by FpDiagLog.lines.collectAsState()
     // An ON toggle backed by a token that no longer opens (device
     // key invalidated, record corrupt) must SAY so, not sit green.
     var bioTokenBroken by remember { mutableStateOf(false) }
@@ -135,8 +141,12 @@ fun SecuritySection(
     // by decrypting that token (decrypt cipher). No bare booleans.
     // Phase 2.6: typed StepResults end to end — see bioError above.
     fun promptBiometricSeal(onSealed: () -> Unit) {
+        // DIAGNOSTIC BUILD ONLY (diag/fingerprint-instrumentation):
+        // every enrolment attempt starts a fresh on-screen log.
+        FpDiagLog.beginAttempt("App Lock fingerprint ENROLMENT (SecuritySection.promptBiometricSeal)")
         val host = activity
         if (host == null) {
+            FpDiagLog.log("promptBiometricSeal: no FragmentActivity host")
             bioError = "Fingerprint prompt isn't available on this screen."
             return
         }
@@ -148,17 +158,25 @@ fun SecuritySection(
                 title = "Confirm it's you",
                 negativeButtonText = "Cancel",
                 onAuthenticated = { authorised ->
+                    FpDiagLog.log("seal prompt authenticated; sealing token")
                     scope.launch {
                         when (val sealed = biometricStore.sealToken(authorised)) {
-                            is StepResult.Failed -> bioError = sealed.userMessage
+                            is StepResult.Failed -> {
+                                FpDiagLog.log("sealToken FAILED: ${sealed.userMessage}")
+                                bioError = sealed.userMessage
+                            }
                             is StepResult.Ok -> {
+                                FpDiagLog.log("seal token persisted OK")
                                 bioError = null
                                 onSealed()
                             }
                         }
                     }
                 },
-                onError = { failure -> bioError = failure.userMessage },
+                onError = { failure ->
+                    FpDiagLog.log("seal prompt onError delivered: \"${failure.userMessage}\"")
+                    bioError = failure.userMessage
+                },
             )
         }
     }
@@ -304,6 +322,19 @@ fun SecuritySection(
                     bioError!!,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = NotaSpacing.sm),
+                )
+            }
+            // DIAGNOSTIC BUILD ONLY: the attempt log (see FpDiagLog).
+            if (fpDiagLines.isNotEmpty()) {
+                Text(
+                    "Fingerprint diagnostic log (diag build, newest last):",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = NotaSpacing.sm),
+                )
+                Text(
+                    fpDiagLines.joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(bottom = NotaSpacing.sm),
                 )
             }
