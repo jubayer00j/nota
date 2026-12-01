@@ -2,6 +2,7 @@ package app.nota.data.firstrun
 
 import androidx.room.withTransaction
 import app.nota.data.db.DatabaseProvider
+import app.nota.data.db.NotaDatabase
 import app.nota.data.preferences.PreferencesRepository
 import app.nota.data.repository.NoteRepository
 import java.util.Locale
