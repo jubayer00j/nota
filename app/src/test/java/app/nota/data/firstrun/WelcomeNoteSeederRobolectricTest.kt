@@ -77,7 +77,7 @@ class WelcomeNoteSeederRobolectricTest {
         val provider: DatabaseProvider = DatabaseProvider.forDatabase(context, db)
         val repository = NoteRepository(provider)
         val preferences: PreferencesRepository = scratchPreferences()
-        val seeder = WelcomeNoteSeeder(provider, repository, preferences, locale)
+        val seeder = WelcomeNoteSeeder(provider, preferences, locale)
         val backup = BackupRepository(
             context,
             provider,
@@ -215,9 +215,7 @@ class WelcomeNoteSeederRobolectricTest {
         assertFalse(freshProvider.databaseFileExistedAtBuild(freshProvider.accountId.value))
 
         val preferences = scratchPreferences()
-        val seeder = WelcomeNoteSeeder(
-            provider, NoteRepository(provider), preferences, Locale.US,
-        )
+        val seeder = WelcomeNoteSeeder(provider, preferences, Locale.US)
         seeder.seedIfFreshInstall()
 
         assertEquals(0, provider.current.noteDao().countAll())

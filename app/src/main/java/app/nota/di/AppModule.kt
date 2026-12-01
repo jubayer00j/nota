@@ -70,7 +70,7 @@ val appModule = module {
     single { PreferencesRepository(androidContext()) }
     // First-run polish (v1.0.0): plants the welcome seed note in a
     // genuinely fresh library at process start (see the seeder).
-    single { app.nota.data.firstrun.WelcomeNoteSeeder(get(), get(), get()) }
+    single { app.nota.data.firstrun.WelcomeNoteSeeder(get(), get()) }
     // Phase 2.5: App Lock biometric is crypto-bound - the manager owns
     // a sealed-token store over an auth-required Keystore key.
     single<AppLockDeviceKeyProvider> { AndroidKeystoreAppLockKeyProvider() }

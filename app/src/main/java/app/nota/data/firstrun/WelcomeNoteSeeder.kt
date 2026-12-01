@@ -43,14 +43,17 @@ import java.util.Locale
  * generation check above settles the question permanently; if
  * sync is turned off again, a later launch may still seed.
  *
- * The whole check-and-plant runs inside `synchronized(provider)`
- * — the same monitor [DatabaseProvider.switchTo] holds — so the
- * account it checks is the account it plants into: no sign-in or
- * sign-out can swap the active database between the freshness
- * evidence and the insert (the repository resolves the provider's
- * current database at call time). The work inside is a handful of
- * fast reads and one small insert, so holding the switch off for
- * its duration is imperceptible.
+ * The account is pinned for the whole operation, the import
+ * engine's discipline (Codex R1): the (accountId, database) pair
+ * is captured inside the provider's switch monitor — a tiny
+ * non-suspending read, so the pair is consistent — every check
+ * then reads the captured instance, and the plant goes through a
+ * repository over [DatabaseProvider.pinnedTo], bound to that same
+ * instance. A sign-in or sign-out landing mid-check therefore
+ * cannot redirect the plant into another account's library: at
+ * worst it closes the captured instance first, the plant fails,
+ * and the caller's runCatching swallows it — that account is
+ * simply considered again at the next process start.
  *
  * The seed itself is an ordinary note, created through
  * [NoteRepository.createRichNote] — same FTS row, same word
@@ -67,22 +70,18 @@ import java.util.Locale
  */
 class WelcomeNoteSeeder(
     private val provider: DatabaseProvider,
-    private val repository: NoteRepository,
     private val preferences: PreferencesRepository,
     private val locale: Locale = Locale.getDefault(),
 ) {
 
     suspend fun seedIfFreshInstall() {
-        // Pin the account for the whole operation (see the class
-        // doc): switchTo holds this same monitor, so the active
-        // database cannot change under the check or the insert.
-        synchronized(provider) {
-            seedIfFreshInstallPinned()
+        // Capture the (account, database) pair atomically: both
+        // are published under the switch monitor (switchTo is
+        // @Synchronized), and this block never suspends, so the
+        // pair can never straddle a switch.
+        val (accountId, db) = synchronized(provider) {
+            provider.accountId.value to provider.current
         }
-    }
-
-    private suspend fun seedIfFreshInstallPinned() {
-        val accountId = provider.accountId.value
         if (preferences.isWelcomeSeedDone(accountId)) return
         if (provider.databaseFileExistedAtBuild(accountId)) {
             // The file predates this build's first run in this
@@ -99,7 +98,7 @@ class WelcomeNoteSeeder(
             // this on a later launch.
             return
         }
-        val noteDao = provider.current.noteDao()
+        val noteDao = db.noteDao()
         val hasOrHadNotes = noteDao.getLibraryStampRow().writeGeneration > 0 ||
             noteDao.countAll() > 0
         if (hasOrHadNotes) {
@@ -107,7 +106,11 @@ class WelcomeNoteSeeder(
             return
         }
         val content = WelcomeNote.contentFor(locale)
-        repository.createRichNote(title = content.title, contentHtml = content.contentHtml)
+        // Plant through a repository pinned to the checked
+        // instance (see the class doc) — never through the live
+        // provider, whose current a switch may have replaced.
+        val pinnedRepository = NoteRepository(provider.pinnedTo(db, accountId))
+        pinnedRepository.createRichNote(title = content.title, contentHtml = content.contentHtml)
         preferences.setWelcomeSeedDone(accountId)
     }
 }

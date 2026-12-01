@@ -60,9 +60,10 @@ class DatabaseProvider(
 
     init {
         if (initialDatabase != null) {
-            // Test seam (forDatabase): the handed-over database is
-            // treated as newly created — its tests build genuinely
-            // new databases and hand them over.
+            // A prebuilt database handed over (the forDatabase test
+            // seam; [pinnedTo]): treated as newly created in THIS
+            // provider's own map. Freshness decisions are only ever
+            // read from the live provider, never from a pinned copy.
             databaseFileExistedAtBuild[initialAccountId] = false
         } else {
             recordDatabaseFileExistence(initialAccountId)
@@ -177,6 +178,20 @@ class DatabaseProvider(
     fun closeAdditional(db: NotaDatabase) {
         if (db !== current) db.close()
     }
+
+    /**
+     * A lightweight provider PINNED to [db] for [accountId]: its
+     * [current] is exactly that instance, whatever the live
+     * provider switches to afterwards. The welcome seeder plants
+     * through a pinned copy so its insert lands in the library it
+     * checked — or nowhere, if a switch closed that instance in
+     * the meantime — and can never be redirected into another
+     * account's library (the import engine's dedicated-handle
+     * discipline, at wrapper weight: no new database instance is
+     * built, and the pinned copy is never closed by anyone).
+     */
+    fun pinnedTo(db: NotaDatabase, accountId: String): DatabaseProvider =
+        DatabaseProvider(appContext, accountId, db)
 
     /**
      * Account ids that have a database file on this device (guest
