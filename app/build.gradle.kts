@@ -43,11 +43,13 @@ android {
         applicationId = "app.nota.notes"
         minSdk = 26
         targetSdk = 36
-        // DIAGNOSTIC BUILD ONLY (diag/fingerprint-instrumentation):
-        // vc55 / 1.0.0-diag1 so the build installs OVER the vc54 RC
-        // and is recognisable in Settings. Release config unchanged.
-        versionCode = 55
-        versionName = "1.0.0-diag1"
+        // DIAGNOSTIC BUILD ONLY (diag/fingerprint-r8-keep):
+        // vc57 / 1.0.0-keepfix so the build installs OVER the vc55/vc56
+        // diag builds and is recognisable in Settings. Release config =
+        // the RC's (minify ON) plus the fingerprint keep rules in
+        // app/proguard-rules.pro.
+        versionCode = 57
+        versionName = "1.0.0-keepfix"
     }
 
     buildTypes {
