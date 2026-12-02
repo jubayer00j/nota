@@ -162,6 +162,8 @@ import app.nota.data.attachments.PendingInsertRecord
 import app.nota.data.attachments.PendingInsertStore
 import app.nota.data.db.DatabaseProvider
 import app.nota.data.preferences.PreferencesRepository
+import app.nota.data.reminders.PendingReminderRecord
+import app.nota.data.reminders.PendingReminderStore
 import app.nota.data.reminders.ReminderNotificationText
 import app.nota.data.reminders.ReminderRepeat
 import app.nota.feature.capture.NotePinShortcut
@@ -194,6 +196,7 @@ import app.nota.data.html.TableSegment
 import app.nota.data.html.TaskItem
 import app.nota.data.html.TaskListSegment
 import app.nota.data.html.TextSegment
+import app.nota.data.security.AppLockManager
 import app.nota.data.security.NoteLockRecord
 import app.nota.data.text.PlainTextCodec
 import app.nota.feature.lock.LockNoteDialog
@@ -319,6 +322,12 @@ fun RichNoteEditorScreen(
     // Phase 3.6 (G2): the durable picker-insert record + the account
     // seam, injected so UI tests can substitute a temp-dir store.
     pendingInsertStore: PendingInsertStore = koinInject(),
+    // v1.0.1: the durable reminder-dialog draft, same seam shape.
+    pendingReminderStore: PendingReminderStore = koinInject(),
+    // v1.0.1 round 2: the reminder dialog's outcome collector
+    // reads the live App Lock state through this manager (see
+    // ReminderDialog's isAppLocked seam).
+    appLockManager: AppLockManager = koinInject(),
     databaseProvider: DatabaseProvider = koinInject(),
     // Phase 4.1: the BYOK AI orchestration (Summarize / Suggest tags).
     aiService: AiService = koinInject(),
@@ -445,6 +454,14 @@ fun RichNoteEditorScreen(
     var showVersionHistory by remember { mutableStateOf(false) }
     var exportBusy by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
+    // v1.0.1: a reminder draft restored after an App Lock re-lock
+    // interrupted one of the dialog's external detours (see
+    // PendingReminderStore) — non-null only for the dialog session
+    // it reopens; a menu-opened dialog always starts from the
+    // stored reminder instead.
+    var restoredReminderDraft by remember {
+        mutableStateOf<PendingReminderRecord?>(null)
+    }
     var templateName by remember { mutableStateOf("") }
     var insertImageOnPick by remember { mutableStateOf(false) }
     // Phase 3.5 (D4): the toolbar's file action inserts the picked
@@ -2073,6 +2090,7 @@ fun RichNoteEditorScreen(
                                     Icon(Icons.Filled.Alarm, contentDescription = null)
                                 },
                                 onClick = {
+                                    restoredReminderDraft = null
                                     showReminderDialog = true
                                     menuExpanded = false
                                 },
@@ -3255,13 +3273,46 @@ fun RichNoteEditorScreen(
         }
     }
 
+    // v1.0.1: reopen the reminder dialog from a staged draft when
+    // this editor (re)composes with one for its note — the return
+    // half of the detour survival (see PendingReminderStore). The
+    // nav shell's resumer routes here when the editor wasn't open;
+    // when it already is, this effect is the consumer. A
+    // per-note-locked note keeps the record staged until its own
+    // session unlocks — the dialog never opens over the note's
+    // lock gate. Consuming clears the record: the dialog owns the
+    // edit from here and re-stages before any further detour.
+    val pendingReminder by pendingReminderStore.state.collectAsState()
+    LaunchedEffect(
+        pendingReminder, current?.id, sessionActive, showReminderDialog,
+    ) {
+        val record = pendingReminder ?: return@LaunchedEffect
+        if (showReminderDialog) return@LaunchedEffect
+        val noteNow = current ?: return@LaunchedEffect
+        if (record.noteId != noteNow.id) return@LaunchedEffect
+        if (record.accountId != databaseProvider.accountId.value) {
+            return@LaunchedEffect
+        }
+        if (noteNow.locked && !sessionActive) return@LaunchedEffect
+        restoredReminderDraft = record
+        showReminderDialog = true
+        pendingReminderStore.clearIf(record.id)
+    }
+
     if (showReminderDialog) {
         val noteForReminder = current
         if (noteForReminder != null) {
             ReminderDialog(
                 noteTitle = noteForReminder.title,
                 existing = reminder,
-                onDismiss = { showReminderDialog = false },
+                onDismiss = {
+                    showReminderDialog = false
+                    restoredReminderDraft = null
+                    // Every close path (Cancel, back, and the
+                    // dismiss that follows Save / Delete) retires
+                    // the staged draft: the edit session is over.
+                    pendingReminderStore.clearForNote(noteForReminder.id)
+                },
                 onSave = { triggerAt, alertType, tone, repeatRule ->
                     viewModel.setReminder(triggerAt, alertType, tone, repeatRule)
                 },
@@ -3270,6 +3321,14 @@ fun RichNoteEditorScreen(
                 } else {
                     null
                 },
+                noteId = noteForReminder.id,
+                accountId = databaseProvider.accountId.value,
+                restoredDraft = restoredReminderDraft,
+                onStageDraft = { record -> pendingReminderStore.stage(record) },
+                onClearDraft = {
+                    pendingReminderStore.clearForNote(noteForReminder.id)
+                },
+                isAppLocked = { appLockManager.isLocked.value },
             )
         }
     }

@@ -157,6 +157,10 @@ val appModule = module {
         app.nota.data.reminders.ReminderFireHandler(androidContext(), get(), get(), get())
     }
     single { app.nota.data.reminders.PendingNoteOpenStore() }
+    // v1.0.1: the durable reminder-dialog draft (filesDir) — an
+    // in-progress reminder edit staged before an external detour
+    // survives the App Lock composition swap and process death.
+    single { app.nota.data.reminders.PendingReminderStore(androidContext()) }
     // Phase 5.2 quick capture: the durable capture queue (filesDir),
     // the intake that stages door/share intents into it, and the
     // deliverer the nav shell consumes the queue with.

@@ -1,7 +1,6 @@
 package app.nota.feature.reminders
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -11,6 +10,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import app.nota.data.db.ReminderEntity
 import app.nota.data.reminders.AlarmToneMode
+import app.nota.data.reminders.PendingReminderRecord
 import app.nota.data.reminders.AlarmToneSettings
 import app.nota.data.reminders.ReminderAlertType
 import app.nota.data.reminders.ReminderNotificationText
@@ -100,6 +102,40 @@ private fun defaultTriggerAt(nowMillis: Long): Long {
  * writes [ReminderRepeat]'s encoding through onSave; for Clock
  * alarms the hand-off carries EXTRA_DAYS and the representability
  * check follows the series' first ring.
+ *
+ * v1.0.1: the dialog survives an App Lock re-lock that lands
+ * while one of its external detours is open (the tone pickers,
+ * the exact-alarm settings screen). On v1.0.0 the re-lock
+ * disposed the whole nav shell — this dialog's `remember` state
+ * and its picker registrations with it — and the in-progress
+ * reminder was lost. Now the dialog stages a full draft snapshot
+ * ([PendingReminderRecord]) immediately before every detour, the
+ * tone pickers launch through [ReminderTonePickStore]'s
+ * activity-level launchers, and a reopened dialog seeds from
+ * [restoredDraft] and applies any pick that landed meanwhile.
+ * The new seams default to inert so plain compositions (and
+ * tests) behave exactly as before.
+ *
+ * v1.0.1 round 2 (device follow-up — the first round's fix did
+ * NOT survive the J7): two gaps the isolated tests could not
+ * see. (1) The outcome collector below applied a pick — and
+ * retired the staged draft via onClearDraft — even when the
+ * pick had returned INTO the re-lock: the activity result is
+ * dispatched while the pre-lock composition is still alive
+ * (the lock flag is already set by then — AppLockManager's
+ * maybeRelock runs on the process's onStart, before the
+ * result is delivered — but the frame that swaps the shell
+ * for the lock screen has not run yet), so the dying dialog
+ * consumed the pick and cleared the draft during its own
+ * teardown, and the post-unlock shell found nothing to route
+ * or restore. The collector now refuses to consume while the
+ * app is locked ([isAppLocked]): the outcome stays in the
+ * slot, the draft stays staged, and the restored dialog
+ * applies the pick after the unlock. (2) This dialog's
+ * content column did not scroll: on a small screen (the J7's
+ * ~640dp) the tall Clock-alarm variant clipped below the
+ * fold and the tone controls were unreachable. The column
+ * now scrolls (the ChartEditorDialog pattern).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,14 +150,37 @@ fun ReminderDialog(
         repeatRule: String?,
     ) -> Unit,
     onRemove: (() -> Unit)?,
+    // v1.0.1 detour-survival seams (see the class doc): the note
+    // + account this edit belongs to, a staged draft to seed from
+    // when reopening after a re-lock, and the staging callbacks
+    // the host wires to PendingReminderStore.
+    noteId: String = "",
+    accountId: String = "",
+    restoredDraft: PendingReminderRecord? = null,
+    onStageDraft: (PendingReminderRecord) -> Unit = {},
+    onClearDraft: () -> Unit = {},
+    // v1.0.1 round 2: the live App Lock state, read by the
+    // outcome collector at consumption time — a pick that
+    // returns into a re-lock must not be consumed by this
+    // (about-to-be-disposed) composition. Defaults to
+    // never-locked so plain compositions (and tests) behave
+    // exactly as before.
+    isAppLocked: () -> Boolean = { false },
 ) {
     val context = LocalContext.current
     val zone = ZoneId.systemDefault()
+    // v1.0.1: a restored draft is the user's own in-progress edit,
+    // interrupted by a re-lock mid-detour — it wins over the
+    // stored reminder for every field it carries.
+    val draft = restoredDraft
     val initialTrigger = existing?.triggerAt ?: defaultTriggerAt(System.currentTimeMillis())
     val initialZoned = Instant.ofEpochMilli(initialTrigger).atZone(zone)
 
     var alertType by remember {
-        mutableStateOf(existing?.alertType ?: ReminderAlertType.NOTIFICATION)
+        mutableStateOf(
+            draft?.alertType ?: existing?.alertType
+                ?: ReminderAlertType.NOTIFICATION,
+        )
     }
     // Repeat state (PR #53): pre-selected from the stored rule when
     // editing. Custom with no days chosen saves as None — a series
@@ -130,7 +189,10 @@ fun ReminderDialog(
     val initialRule = initialSeries?.rule
     var repeatChoice by remember {
         mutableStateOf(
-            when (initialRule) {
+            draft?.let { d ->
+                RepeatChoice.entries.firstOrNull { it.name == d.repeatChoice }
+                    ?: RepeatChoice.NONE
+            } ?: when (initialRule) {
                 null -> RepeatChoice.NONE
                 ReminderRepeat.Rule.Daily -> RepeatChoice.DAILY
                 ReminderRepeat.Rule.Weekly -> RepeatChoice.WEEKLY
@@ -140,20 +202,29 @@ fun ReminderDialog(
     }
     var customDays by remember {
         mutableStateOf(
-            (initialRule as? ReminderRepeat.Rule.CustomDays)?.days ?: emptySet(),
+            draft?.customDays?.toSet()
+                ?: (initialRule as? ReminderRepeat.Rule.CustomDays)?.days
+                ?: emptySet(),
         )
     }
     // Tone state (phone-alarm only; kept on the row either way so
     // switching alert styles back and forth loses nothing).
     var toneMode by remember {
         mutableStateOf(
-            existing?.let { AlarmToneMode.resolve(it.alarmToneMode) }
+            draft?.let { AlarmToneMode.resolve(it.toneMode) }
+                ?: existing?.let { AlarmToneMode.resolve(it.alarmToneMode) }
                 ?: AlarmToneMode.SYSTEM,
         )
     }
-    var toneUri by remember { mutableStateOf(existing?.alarmToneUri) }
-    var toneName by remember { mutableStateOf(existing?.alarmToneName) }
-    var toneVibrate by remember { mutableStateOf(existing?.alarmVibrate ?: true) }
+    var toneUri by remember {
+        mutableStateOf(draft?.toneUri ?: existing?.alarmToneUri)
+    }
+    var toneName by remember {
+        mutableStateOf(draft?.toneName ?: existing?.alarmToneName)
+    }
+    var toneVibrate by remember {
+        mutableStateOf(draft?.toneVibrate ?: existing?.alarmVibrate ?: true)
+    }
     var toneNotice by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -162,16 +233,19 @@ fun ReminderDialog(
     // DatePicker works in UTC midnights; the picked day is combined
     // with the picked local time below.
     val datePickerState = rememberDatePickerState(
-        initialSelectedDateMillis = initialZoned.toLocalDate()
-            .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        initialSelectedDateMillis = draft?.dateMillis
+            ?: initialZoned.toLocalDate()
+                .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
     )
     // PR #53 round 2: the picker's starting time is the series'
     // intended local time when the stored rule carries one — the
     // stored trigger itself may be a DST-gap resolution (03:00 for
     // a 02:30 series), which must not become the series' new
     // chosen time on a no-touch edit. The date still comes from
-    // the stored trigger.
-    val initialTime = initialSeries?.time ?: initialZoned.toLocalTime()
+    // the stored trigger. v1.0.1: a restored draft's picked time
+    // wins over both.
+    val initialTime = draft?.let { LocalTime.of(it.hour, it.minute) }
+        ?: initialSeries?.time ?: initialZoned.toLocalTime()
     var pickedHour by remember { mutableIntStateOf(initialTime.hour) }
     var pickedMinute by remember { mutableIntStateOf(initialTime.minute) }
     val timePickerState = rememberTimePickerState(
@@ -212,52 +286,137 @@ fun ReminderDialog(
     }
     LaunchedEffect(toneUri) { stopTonePreview() }
 
-    val ringtonePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            @Suppress("DEPRECATION")
-            val picked: Uri? =
-                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
-            if (picked != null) {
-                toneMode = AlarmToneMode.SYSTEM_PICKER
-                toneUri = picked.toString()
-                toneName = AlarmTonePlatform.toneDisplayName(context, picked.toString())
-                    ?: "Custom tone"
-                toneNotice = null
-            } else {
-                // 1.x: picking "Silent" / nothing falls back to the
-                // system default.
-                toneMode = AlarmToneMode.SYSTEM
-                toneUri = null
-                toneName = null
-            }
-        }
+    // --- Detour survival (v1.0.1) ----------------------------------
+    // The draft snapshot staged before every external detour. The
+    // id is stable across a restore (a reopened dialog continues
+    // the same logical edit session) and across repeat stagings.
+    val draftId = remember {
+        draft?.id ?: java.util.UUID.randomUUID().toString()
     }
 
-    val customToneLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+    fun currentDraft(): PendingReminderRecord = PendingReminderRecord(
+        id = draftId,
+        accountId = accountId,
+        noteId = noteId,
+        alertType = alertType,
+        dateMillis = datePickerState.selectedDateMillis,
+        hour = pickedHour,
+        minute = pickedMinute,
+        repeatChoice = repeatChoice.name,
+        customDays = customDays.sorted(),
+        toneMode = toneMode,
+        toneUri = toneUri,
+        toneName = toneName,
+        toneVibrate = toneVibrate,
+    )
+
+    // Codex PR #73 round 2 (P2): a staged draft must never go
+    // stale behind the live dialog. The tone detours retire
+    // their draft when the outcome is consumed in place, but
+    // the exact-alarm Settings trip has no result to consume:
+    // if it returns WITHOUT a re-lock, this dialog is still the
+    // live edit session, and values changed afterwards would
+    // otherwise never reach the store — a later re-lock would
+    // then restore the stale snapshot and discard the newer
+    // edits. So staging goes through these wrappers, and while
+    // a draft is outstanding every change to a drafted value
+    // re-stages the snapshot (the refresh Codex asked for).
+    var draftOutstanding by remember { mutableStateOf(false) }
+
+    fun stageDraft() {
+        onStageDraft(currentDraft())
+        draftOutstanding = true
+    }
+
+    fun retireDraft() {
+        draftOutstanding = false
+        onClearDraft()
+    }
+
+    LaunchedEffect(
+        alertType, datePickerState.selectedDateMillis, pickedHour,
+        pickedMinute, repeatChoice, customDays, toneMode, toneUri,
+        toneName, toneVibrate,
+    ) {
+        if (draftOutstanding) onStageDraft(currentDraft())
+    }
+
+    // The tone pickers are launched through ReminderTonePickStore
+    // (activity-level launchers in MainActivity), NOT through a
+    // dialog-owned rememberLauncherForActivityResult: an App Lock
+    // re-lock while a picker is open disposes this composition —
+    // registration and all — and orphans the result (the
+    // ExportSaveStore lesson). Outcomes land in the store and are
+    // applied here: live, in the fast path where no re-lock
+    // happened, or on reopen after an unlock, where the restored
+    // dialog also accepts the pick that was in flight when the
+    // app locked. A fresh dialog only applies outcomes delivered
+    // during its own session, so a stale slot entry can never
+    // leak into an unrelated edit.
+    val sessionStartMillis = remember { System.currentTimeMillis() }
+    LaunchedEffect(Unit) {
+        ReminderTonePickStore.outcome.collect { outcome ->
+            if (outcome == null) return@collect
+            if (outcome.noteId != noteId) return@collect
+            // v1.0.1 round 2: the app has re-locked (or is in
+            // the act of locking — the flag flips on the
+            // process's onStart, before this result was
+            // dispatched, while this composition is still
+            // alive awaiting its teardown frame). Consuming
+            // the pick here would apply it to a dying dialog
+            // AND retire the staged draft, leaving the
+            // post-unlock shell nothing to route or restore —
+            // the v1.0.0 loss, one layer down. Leave the
+            // outcome in the slot and the draft staged: the
+            // restored dialog collects and applies the pick
+            // after the unlock.
+            if (isAppLocked()) return@collect
+            if (draft == null &&
+                outcome.deliveredAtMillis < sessionStartMillis
+            ) {
+                return@collect
             }
-            toneMode = AlarmToneMode.CUSTOM
-            toneUri = uri.toString()
-            toneName = AlarmTonePlatform.toneDisplayName(context, uri.toString())
-                ?: "Custom tone"
-            toneNotice = null
+            val taken = ReminderTonePickStore.takeOutcome()
+                ?: return@collect
+            when (taken) {
+                is ReminderTonePickStore.Outcome.RingtonePicked -> {
+                    toneMode = AlarmToneMode.SYSTEM_PICKER
+                    toneUri = taken.uri
+                    toneName = taken.displayName ?: "Custom tone"
+                    toneNotice = null
+                }
+                is ReminderTonePickStore.Outcome.RingtoneSilent -> {
+                    // 1.x: picking "Silent" / nothing falls back
+                    // to the system default.
+                    toneMode = AlarmToneMode.SYSTEM
+                    toneUri = null
+                    toneName = null
+                }
+                is ReminderTonePickStore.Outcome.CustomFilePicked -> {
+                    toneMode = AlarmToneMode.CUSTOM
+                    toneUri = taken.uri
+                    toneName = taken.displayName ?: "Custom tone"
+                    toneNotice = null
+                }
+                is ReminderTonePickStore.Outcome.Cancelled -> Unit
+            }
+            // The detour completed in place — the staged draft
+            // has done its job.
+            retireDraft()
         }
     }
 
     // 1.x parity: on open, a stored tone that can no longer be read
-    // resets to the system default with a plain notice.
+    // resets to the system default with a plain notice. v1.0.1: a
+    // restored draft's tone is checked the same way — it was
+    // picked before the interruption and may have gone stale
+    // since.
     LaunchedEffect(Unit) {
-        val stored = existing ?: return@LaunchedEffect
-        val uri = stored.alarmToneUri ?: return@LaunchedEffect
-        if (AlarmToneMode.resolve(stored.alarmToneMode) == AlarmToneMode.SYSTEM) {
+        val storedMode = draft?.toneMode ?: existing?.alarmToneMode
+            ?: return@LaunchedEffect
+        val uri = draft?.toneUri ?: existing?.alarmToneUri
+            ?: return@LaunchedEffect
+        if (AlarmToneMode.resolve(storedMode) == AlarmToneMode.SYSTEM) {
             return@LaunchedEffect
         }
         if (!AlarmTonePlatform.isToneAccessible(context, uri)) {
@@ -480,7 +639,17 @@ fun ReminderDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Set Reminder" else "Edit Reminder") },
         text = {
-            Column {
+            // v1.0.1 round 2: the content scrolls. Without a
+            // scrollable ancestor the tall Clock-alarm variant
+            // is clipped at the window's edge on small screens
+            // and everything below the fold (tone controls,
+            // vibrate, warnings) is unreachable — the dialog
+            // itself never scrolls its text slot.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(
                     "For note: \"${noteTitle.ifBlank { ReminderNotificationText.UNTITLED }}\"",
                     style = MaterialTheme.typography.bodyMedium,
@@ -663,13 +832,26 @@ fun ReminderDialog(
                                             )
                                         }
                                     }
-                                runCatching { ringtonePickerLauncher.launch(pickerIntent) }
+                                // v1.0.1: stage the draft BEFORE
+                                // the detour, then launch through
+                                // the activity-level slot — an App
+                                // Lock re-lock in the picker must
+                                // not be able to take the edit or
+                                // the pick with it.
+                                stageDraft()
+                                if (!ReminderTonePickStore.launchRingtonePicker(
+                                        noteId, pickerIntent,
+                                    )
+                                ) {
+                                    retireDraft()
+                                }
                             },
                         ) { Text("Choose tone…") }
                         TextButton(
                             onClick = {
-                                runCatching {
-                                    customToneLauncher.launch(arrayOf("audio/*"))
+                                stageDraft()
+                                if (!ReminderTonePickStore.launchCustomFilePicker(noteId)) {
+                                    retireDraft()
                                 }
                             },
                         ) { Text("Custom file…") }
@@ -755,11 +937,21 @@ fun ReminderDialog(
                     )
                     TextButton(
                         onClick = {
-                            runCatching {
+                            // v1.0.1: the Settings trip is an
+                            // external detour too — stage the
+                            // draft so a re-lock on the way back
+                            // reopens this dialog intact. The
+                            // trip has no result to consume, so
+                            // the draft stays outstanding and is
+                            // refreshed as edits continue (see
+                            // stageDraft / the refresh effect).
+                            stageDraft()
+                            val opened = runCatching {
                                 context.startActivity(
                                     ReminderPermissions.exactAlarmSettingsIntent(context),
                                 )
-                            }
+                            }.isSuccess
+                            if (!opened) retireDraft()
                         },
                     ) { Text("Allow exact alarms") }
                 }

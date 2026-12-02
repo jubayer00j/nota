@@ -1,6 +1,8 @@
 package app.nota
 
 import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
@@ -49,6 +51,8 @@ import app.nota.data.security.ScreenshotProtectionPolicy
 import app.nota.feature.lock.CredentialSetupForm
 import app.nota.feature.export.ExportSaveStore
 import app.nota.feature.export.NoteExportDelivery
+import app.nota.feature.reminders.AlarmTonePlatform
+import app.nota.feature.reminders.ReminderTonePickStore
 import app.nota.feature.lock.LegacyFingerprintPromptHost
 import app.nota.feature.lock.LockScreen
 import app.nota.notes.R
@@ -123,6 +127,84 @@ class MainActivity : FragmentActivity() {
             ).show()
         }
     }
+    /**
+     * v1.0.1: the reminder dialog's tone pickers, registered once
+     * here at activity level (see ReminderTonePickStore) so their
+     * results survive an App Lock re-lock that disposes the whole
+     * nav shell — dialog included — while a picker is open. On
+     * v1.0.0 the dialog owned these registrations and the picked
+     * tone (with the whole in-progress reminder) was lost.
+     */
+    private val reminderRingtoneLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result -> onReminderRingtoneResult(result) }
+
+    private val reminderCustomToneLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> onReminderCustomToneResult(uri) }
+
+    private fun onReminderRingtoneResult(result: ActivityResult) {
+        val noteId = ReminderTonePickStore.pendingNoteId() ?: return
+        val now = System.currentTimeMillis()
+        if (result.resultCode != RESULT_OK) {
+            ReminderTonePickStore.deliver(
+                ReminderTonePickStore.Outcome.Cancelled(
+                    noteId, now, ReminderTonePickStore.Kind.RINGTONE,
+                ),
+            )
+            return
+        }
+        @Suppress("DEPRECATION")
+        val picked: Uri? =
+            result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+        if (picked == null) {
+            // The picker's "Silent" choice (shown only when the
+            // caller allows it; handled for completeness).
+            ReminderTonePickStore.deliver(
+                ReminderTonePickStore.Outcome.RingtoneSilent(noteId, now),
+            )
+        } else {
+            ReminderTonePickStore.deliver(
+                ReminderTonePickStore.Outcome.RingtonePicked(
+                    noteId,
+                    now,
+                    picked.toString(),
+                    AlarmTonePlatform.toneDisplayName(this, picked.toString()),
+                ),
+            )
+        }
+    }
+
+    private fun onReminderCustomToneResult(uri: Uri?) {
+        val noteId = ReminderTonePickStore.pendingNoteId() ?: return
+        val now = System.currentTimeMillis()
+        if (uri == null) {
+            ReminderTonePickStore.deliver(
+                ReminderTonePickStore.Outcome.Cancelled(
+                    noteId, now, ReminderTonePickStore.Kind.CUSTOM_FILE,
+                ),
+            )
+            return
+        }
+        // The persistable grant is taken here, at delivery time:
+        // it must not depend on the dialog (the consumer) still
+        // being composed when the result lands.
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        ReminderTonePickStore.deliver(
+            ReminderTonePickStore.Outcome.CustomFilePicked(
+                noteId,
+                now,
+                uri.toString(),
+                AlarmTonePlatform.toneDisplayName(this, uri.toString()),
+            ),
+        )
+    }
+
     private val captureIntake: app.nota.data.capture.CaptureIntake by inject()
 
     /**
@@ -171,6 +253,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         ExportSaveStore.launcher = null
+        ReminderTonePickStore.ringtoneLauncher = null
+        ReminderTonePickStore.customFileLauncher = null
         super.onDestroy()
     }
 
@@ -216,6 +300,12 @@ class MainActivity : FragmentActivity() {
         captureSystemIntent(intent)
         ExportSaveStore.launcher = { intent ->
             exportSaveLauncher.launch(intent)
+        }
+        ReminderTonePickStore.ringtoneLauncher = { intent ->
+            reminderRingtoneLauncher.launch(intent)
+        }
+        ReminderTonePickStore.customFileLauncher = { types ->
+            reminderCustomToneLauncher.launch(types)
         }
         enableEdgeToEdge()
         setContent {
