@@ -163,6 +163,20 @@ jobs:
           name: app-bundle
           path: dist/bundle
 
+      # Published release assets carry the product name and the tag
+      # (Nota-v1.0.1.apk), not the raw Gradle output names — the same
+      # rename that had to be done by hand for v1.0.0. The tag travels
+      # as DATA via env, never interpolated into the run script (same
+      # discipline as the publish step below, Codex R2, PR #67). The
+      # manual dispatch path is untouched: it never reaches this job,
+      # and its workflow artifacts keep the app-release names.
+      - name: Rename release assets
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          mv "dist/apk/app-release.apk" "dist/Nota-$RELEASE_TAG.apk"
+          mv "dist/bundle/app-release.aab" "dist/Nota-$RELEASE_TAG.aab"
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -191,8 +205,8 @@ jobs:
           # mid-run instead of letting gh recreate it from the default
           # branch and publishing artifacts built from different code.
           gh release create "$RELEASE_TAG" \
-            dist/apk/app-release.apk \
-            dist/bundle/app-release.aab \
+            "dist/Nota-$RELEASE_TAG.apk" \
+            "dist/Nota-$RELEASE_TAG.aab" \
             --verify-tag \
             --title "Nota $RELEASE_TAG" \
             --notes "See CHANGELOG.md in the repository for what changed in this release."
