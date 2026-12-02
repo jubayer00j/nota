@@ -4,7 +4,6 @@ import android.Manifest
 import android.media.RingtoneManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -255,9 +254,8 @@ class RemindersSectionTest {
                 displayName = "Sunrise Bell",
             ),
         )
-        composeRule.waitUntilExactlyOneExists(
-            hasText("Sunrise Bell"), 5_000,
-        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Sunrise Bell").assertExists()
         // The outcome was consumed exactly once.
         assertNull(ReminderTonePickStore.takeOutcome())
     }
