@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import app.nota.data.db.ReminderEntity
 import app.nota.data.reminders.AlarmToneMode
 import app.nota.data.reminders.PendingReminderRecord
@@ -279,7 +280,12 @@ class RemindersSectionTest {
                 )
             }
             composeRule.onNodeWithText("Daily").performClick()
-            composeRule.onNodeWithText("Choose tone…").performClick()
+            // The tone buttons sit deep in the dialog's scrollable
+            // content — below the fold at Robolectric's display
+            // size, where a bare performClick never lands.
+            composeRule.onNodeWithText("Choose tone…")
+                .performScrollTo()
+                .performClick()
 
             assertNotNull(launchedIntent)
             assertEquals(
