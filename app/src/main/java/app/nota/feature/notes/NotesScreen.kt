@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.nota.data.db.FolderEntity
 import app.nota.data.db.NoteEntity
@@ -444,11 +445,39 @@ fun NotesScreen(
             }
             if (visibleItems.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(NotaSpacing.lg), contentAlignment = Alignment.Center) {
-                    Text(
-                        emptyText(state.filter),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (state.filter == NotesFilter.All) {
+                        // First-run polish (approved copy, 2026-12-01):
+                        // the unfiltered empty library gets the warm
+                        // headline + sub-line + tagline stack; the
+                        // filtered empties keep their plain one-liners.
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                "All yours, right here.",
+                                style = MaterialTheme.typography.headlineSmall,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(NotaSpacing.sm))
+                            Text(
+                                "Tap + to write your first note, or share text straight into Nota from another app.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(NotaSpacing.sm))
+                            Text(
+                                "Private, local-first notes built for Android",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        Text(
+                            emptyText(state.filter),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             } else {
                 LazyColumn(

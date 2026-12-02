@@ -858,6 +858,16 @@ class DriveRepository(
                 )
             }
             val finalMeta = pushedMeta ?: meta
+            // First-run seed guard (PR #70, Codex R6/R7): this
+            // library has now merged an existing Drive archive —
+            // even an empty one that changed nothing above — so it
+            // is a synced library, never a fresh install, whatever
+            // the note write generation and count still say. The
+            // evidence is recorded BEFORE the base state is saved:
+            // a kill between the two would otherwise leave a saved
+            // base whose next cycle early-returns as "unchanged"
+            // and never reaches a later mark.
+            provider.markLibrarySynced(uid)
             store.saveBaseState(
                 app.nota.data.sync.SyncStore.BaseState(
                     lastSyncAt = now,
@@ -866,6 +876,7 @@ class DriveRepository(
                     hashes = outcome.newBaseHashes,
                 ),
             )
+            // (The seed-guard mark sits above, before saveBaseState.)
             val conflicts = outcome.conflictTitles.size
             _syncStatus.value = SyncStatus.Synced(
                 now,

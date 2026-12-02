@@ -352,14 +352,13 @@ private fun AskHero(onAsk: (String) -> Unit, modifier: Modifier = Modifier) {
         AskHeroMark()
         Spacer(Modifier.height(NotaSpacing.md))
         Text(
-            "Ask your notes anything.",
+            "Ask your own notes.",
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(NotaSpacing.sm))
         Text(
-            "Answers come from your notes only — and every answer " +
-                "shows the note it came from.",
+            "Every answer is pulled from your notes with citations to the exact passage—and if it isn't there, Nota will tell you.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

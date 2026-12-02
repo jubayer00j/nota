@@ -75,6 +75,17 @@ class NotaApplication : Application() {
                 koin.get<NoteRepository>().backfillLinksIfNeeded()
             }
         }
+        // First-run polish: plant the welcome seed note if the
+        // active library is genuinely fresh (see WelcomeNoteSeeder
+        // for the evidence rules — a restored, synced or previously
+        // used library is never seeded). Fire-and-forget on IO at
+        // process start, like the backfill above.
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                val koin = org.koin.core.context.GlobalContext.get()
+                koin.get<app.nota.data.firstrun.WelcomeNoteSeeder>().seedIfFreshInstall()
+            }
+        }
         // Phase 3b: reconcile the scheduled-Drive-backup work with the
         // persisted mode (WorkManager itself persists across reboots;
         // this covers mode/interval changes made while the process
