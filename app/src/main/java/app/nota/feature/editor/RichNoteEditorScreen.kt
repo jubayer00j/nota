@@ -196,6 +196,7 @@ import app.nota.data.html.TableSegment
 import app.nota.data.html.TaskItem
 import app.nota.data.html.TaskListSegment
 import app.nota.data.html.TextSegment
+import app.nota.data.security.AppLockManager
 import app.nota.data.security.NoteLockRecord
 import app.nota.data.text.PlainTextCodec
 import app.nota.feature.lock.LockNoteDialog
@@ -323,6 +324,10 @@ fun RichNoteEditorScreen(
     pendingInsertStore: PendingInsertStore = koinInject(),
     // v1.0.1: the durable reminder-dialog draft, same seam shape.
     pendingReminderStore: PendingReminderStore = koinInject(),
+    // v1.0.1 round 2: the reminder dialog's outcome collector
+    // reads the live App Lock state through this manager (see
+    // ReminderDialog's isAppLocked seam).
+    appLockManager: AppLockManager = koinInject(),
     databaseProvider: DatabaseProvider = koinInject(),
     // Phase 4.1: the BYOK AI orchestration (Summarize / Suggest tags).
     aiService: AiService = koinInject(),
@@ -3323,6 +3328,7 @@ fun RichNoteEditorScreen(
                 onClearDraft = {
                     pendingReminderStore.clearForNote(noteForReminder.id)
                 },
+                isAppLocked = { appLockManager.isLocked.value },
             )
         }
     }

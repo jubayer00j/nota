@@ -10,6 +10,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -113,6 +115,27 @@ private fun defaultTriggerAt(nowMillis: Long): Long {
  * [restoredDraft] and applies any pick that landed meanwhile.
  * The new seams default to inert so plain compositions (and
  * tests) behave exactly as before.
+ *
+ * v1.0.1 round 2 (device follow-up — the first round's fix did
+ * NOT survive the J7): two gaps the isolated tests could not
+ * see. (1) The outcome collector below applied a pick — and
+ * retired the staged draft via onClearDraft — even when the
+ * pick had returned INTO the re-lock: the activity result is
+ * dispatched while the pre-lock composition is still alive
+ * (the lock flag is already set by then — AppLockManager's
+ * maybeRelock runs on the process's onStart, before the
+ * result is delivered — but the frame that swaps the shell
+ * for the lock screen has not run yet), so the dying dialog
+ * consumed the pick and cleared the draft during its own
+ * teardown, and the post-unlock shell found nothing to route
+ * or restore. The collector now refuses to consume while the
+ * app is locked ([isAppLocked]): the outcome stays in the
+ * slot, the draft stays staged, and the restored dialog
+ * applies the pick after the unlock. (2) This dialog's
+ * content column did not scroll: on a small screen (the J7's
+ * ~640dp) the tall Clock-alarm variant clipped below the
+ * fold and the tone controls were unreachable. The column
+ * now scrolls (the ChartEditorDialog pattern).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,6 +159,13 @@ fun ReminderDialog(
     restoredDraft: PendingReminderRecord? = null,
     onStageDraft: (PendingReminderRecord) -> Unit = {},
     onClearDraft: () -> Unit = {},
+    // v1.0.1 round 2: the live App Lock state, read by the
+    // outcome collector at consumption time — a pick that
+    // returns into a re-lock must not be consumed by this
+    // (about-to-be-disposed) composition. Defaults to
+    // never-locked so plain compositions (and tests) behave
+    // exactly as before.
+    isAppLocked: () -> Boolean = { false },
 ) {
     val context = LocalContext.current
     val zone = ZoneId.systemDefault()
@@ -297,6 +327,19 @@ fun ReminderDialog(
         ReminderTonePickStore.outcome.collect { outcome ->
             if (outcome == null) return@collect
             if (outcome.noteId != noteId) return@collect
+            // v1.0.1 round 2: the app has re-locked (or is in
+            // the act of locking — the flag flips on the
+            // process's onStart, before this result was
+            // dispatched, while this composition is still
+            // alive awaiting its teardown frame). Consuming
+            // the pick here would apply it to a dying dialog
+            // AND retire the staged draft, leaving the
+            // post-unlock shell nothing to route or restore —
+            // the v1.0.0 loss, one layer down. Leave the
+            // outcome in the slot and the draft staged: the
+            // restored dialog collects and applies the pick
+            // after the unlock.
+            if (isAppLocked()) return@collect
             if (draft == null &&
                 outcome.deliveredAtMillis < sessionStartMillis
             ) {
@@ -565,7 +608,17 @@ fun ReminderDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Set Reminder" else "Edit Reminder") },
         text = {
-            Column {
+            // v1.0.1 round 2: the content scrolls. Without a
+            // scrollable ancestor the tall Clock-alarm variant
+            // is clipped at the window's edge on small screens
+            // and everything below the fold (tone controls,
+            // vibrate, warnings) is unreachable — the dialog
+            // itself never scrolls its text slot.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(
                     "For note: \"${noteTitle.ifBlank { ReminderNotificationText.UNTITLED }}\"",
                     style = MaterialTheme.typography.bodyMedium,

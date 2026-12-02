@@ -11,6 +11,9 @@ version landed on the main branch.
   the note with the reminder editor restored — date, time, repeat,
   the picked tone and every other value intact — and the reminder
   saves with the chosen tone.
+- Fix: the reminder editor's content now scrolls, so on small
+  screens every control — including the alarm-sound picker near
+  the bottom — is reachable instead of clipped off-screen.
 
 ## 1.0.0 — 2026-12-01
 

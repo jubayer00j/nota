@@ -3,10 +3,12 @@ package app.nota.feature.reminders
 import android.Manifest
 import android.media.RingtoneManager
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import app.nota.data.db.ReminderEntity
 import app.nota.data.reminders.AlarmToneMode
 import app.nota.data.reminders.PendingReminderRecord
@@ -45,6 +47,15 @@ import org.robolectric.annotation.GraphicsMode
  * restored draft seeds every field, a tone pick delivered through
  * ReminderTonePickStore is applied while composed, and tapping
  * "Choose tone…" stages the draft BEFORE the picker launches.
+ *
+ * v1.0.1 round 2 (device follow-up): the pins the first round
+ * missed — a pick delivered while the app is LOCKED (the result
+ * returning into the re-lock, composition still alive awaiting
+ * teardown) must NOT be consumed and must NOT retire the staged
+ * draft; the restored dialog after the unlock applies that
+ * retained pick; and at a J7-sized viewport the dialog's content
+ * scrolls, so the tone controls below the fold can be reached
+ * and tapped.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -299,6 +310,162 @@ class RemindersSectionTest {
             assertEquals("guest", staged?.accountId)
             assertEquals(ReminderAlertType.PHONE_ALARM, staged?.alertType)
             assertEquals("DAILY", staged?.repeatChoice)
+        } finally {
+            ReminderTonePickStore.ringtoneLauncher = null
+        }
+    }
+
+    // --- v1.0.1 round 2: the device failures -----------------------
+
+    /**
+     * The J7 failure, modelled at the dialog seam: the tone
+     * picker's result is dispatched while the pre-lock
+     * composition is still alive (the lock flag is already set,
+     * the teardown frame has not run). The composed dialog must
+     * NOT consume the pick and must NOT retire the staged draft
+     * — both belong to the post-unlock restored dialog. Round 1
+     * had no lock seam at all, so its "applies while composed"
+     * pin modelled only the no-lock fast path and this loss was
+     * invisible.
+     */
+    @Test
+    fun dialogDoesNotConsumePickOrClearDraftWhileAppLocked() {
+        ReminderTonePickStore.takeOutcome()
+        var clearCalls = 0
+        composeRule.setContent {
+            ReminderDialog(
+                noteTitle = "Dentist",
+                existing = phoneAlarmEntity(),
+                onDismiss = {},
+                onSave = { _, _, _, _ -> },
+                onRemove = null,
+                noteId = "note-1",
+                accountId = "guest",
+                onClearDraft = { clearCalls++ },
+                isAppLocked = { true },
+            )
+        }
+        ReminderTonePickStore.deliver(
+            ReminderTonePickStore.Outcome.RingtonePicked(
+                noteId = "note-1",
+                deliveredAtMillis = System.currentTimeMillis(),
+                uri = "content://media/internal/audio/media/7",
+                displayName = "Sunrise Bell",
+            ),
+        )
+        composeRule.waitForIdle()
+        // The pick was not applied to the (dying) dialog…
+        composeRule.onNodeWithText("Sunrise Bell").assertDoesNotExist()
+        // …the staged draft was not retired…
+        assertEquals(0, clearCalls)
+        // …and the outcome is still in the slot for the restored
+        // dialog to consume after the unlock.
+        assertNotNull(ReminderTonePickStore.takeOutcome())
+    }
+
+    /**
+     * The second half of the device sequence: after the unlock,
+     * the editor reopens the dialog seeded from the staged draft,
+     * and the pick that landed during the lock — delivered BEFORE
+     * this dialog's session began — is applied (a restored draft
+     * bypasses the fresh-session freshness guard by design).
+     */
+    @Test
+    fun dialogRestoredAfterUnlockAppliesRetainedPick() {
+        ReminderTonePickStore.takeOutcome()
+        ReminderTonePickStore.deliver(
+            ReminderTonePickStore.Outcome.RingtonePicked(
+                noteId = "note-1",
+                deliveredAtMillis = System.currentTimeMillis() - 60_000L,
+                uri = "content://media/internal/audio/media/7",
+                displayName = "Sunrise Bell",
+            ),
+        )
+        val date = LocalDate.of(2027, 1, 15)
+        val draft = PendingReminderRecord(
+            id = "draft-locked",
+            accountId = "guest",
+            noteId = "note-1",
+            alertType = ReminderAlertType.PHONE_ALARM,
+            dateMillis = date.atStartOfDay(ZoneOffset.UTC)
+                .toInstant().toEpochMilli(),
+            hour = 22,
+            minute = 58,
+            repeatChoice = "NONE",
+            toneMode = AlarmToneMode.SYSTEM,
+            stagedAtMillis = System.currentTimeMillis() - 60_000L,
+        )
+        composeRule.setContent {
+            ReminderDialog(
+                noteTitle = "Dentist",
+                existing = null,
+                onDismiss = {},
+                onSave = { _, _, _, _ -> },
+                onRemove = null,
+                noteId = "note-1",
+                accountId = "guest",
+                restoredDraft = draft,
+                isAppLocked = { false },
+            )
+        }
+        composeRule.waitForIdle()
+        // The retained pick landed on the restored dialog.
+        composeRule.onNodeWithText("Sunrise Bell").assertExists()
+        // And it was consumed exactly once.
+        assertNull(ReminderTonePickStore.takeOutcome())
+    }
+
+    /**
+     * The second device symptom: on a J7-sized screen the tall
+     * Clock-alarm dialog clipped below the fold — the content
+     * had no scrollable ancestor (round 1's own gate evidence:
+     * performScrollTo threw "no parent layout with a Scroll
+     * SemanticsAction"), so the tone controls were unreachable.
+     * Now the content scrolls: the tone row can be scrolled to
+     * and tapped (staging the draft + launching the picker,
+     * exactly as on a tall screen), the Vibrate row at the
+     * bottom can be scrolled into view, and the dialog's own
+     * buttons stay put.
+     */
+    @Config(qualifiers = "w360dp-h640dp")
+    @Test
+    fun dialogControlsReachableAndStageOnSmallScreen() {
+        var launchedIntent: android.content.Intent? = null
+        var staged: PendingReminderRecord? = null
+        ReminderTonePickStore.ringtoneLauncher = { launchedIntent = it }
+        try {
+            composeRule.setContent {
+                ReminderDialog(
+                    noteTitle = "Dentist",
+                    existing = phoneAlarmEntity(),
+                    onDismiss = {},
+                    onSave = { _, _, _, _ -> },
+                    onRemove = null,
+                    noteId = "note-7",
+                    accountId = "guest",
+                    onStageDraft = { staged = it },
+                )
+            }
+            // The bottom of the content is reachable by scrolling.
+            composeRule.onNodeWithText("Vibrate")
+                .performScrollTo()
+                .assertIsDisplayed()
+            // The tone controls can be scrolled to and tapped —
+            // and the tap stages + launches exactly as on a tall
+            // screen.
+            composeRule.onNodeWithText("Choose tone…")
+                .performScrollTo()
+                .performClick()
+            assertNotNull(launchedIntent)
+            assertEquals(
+                RingtoneManager.ACTION_RINGTONE_PICKER,
+                launchedIntent?.action,
+            )
+            assertNotNull(staged)
+            assertEquals("note-7", staged?.noteId)
+            // The dialog's buttons never scroll away.
+            composeRule.onNodeWithText("Save Reminder").assertIsDisplayed()
+            composeRule.onNodeWithText("Cancel").assertIsDisplayed()
         } finally {
             ReminderTonePickStore.ringtoneLauncher = null
         }
