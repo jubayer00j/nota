@@ -36,9 +36,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.nota.data.backup.PendingRestoreStore
 import app.nota.data.attachments.PendingInsertStore
+import app.nota.data.reminders.PendingReminderStore
 import app.nota.data.db.DatabaseProvider
 import app.nota.data.repository.NoteRepository
 import app.nota.feature.editor.PendingInsertResumer
+import app.nota.feature.reminders.PendingReminderResumer
 import app.nota.data.security.AppLockManager
 import app.nota.feature.ask.AskScreen
 import app.nota.feature.settings.UnlockRestoreResumer
@@ -148,6 +150,8 @@ fun NotaNavShell(
     pendingInsertStore: PendingInsertStore = koinInject(),
     // Phase 5.1: the reminder-notification tap handoff.
     pendingNoteOpenStore: app.nota.data.reminders.PendingNoteOpenStore = koinInject(),
+    // v1.0.1: the durable reminder-dialog draft (detour survival).
+    pendingReminderStore: PendingReminderStore = koinInject(),
     // Phase 5.2: the durable quick-capture queue + its deliverer.
     pendingCaptureStore: app.nota.data.capture.PendingCaptureStore = koinInject(),
     captureDeliverer: app.nota.feature.capture.CaptureDeliverer = koinInject(),
@@ -217,6 +221,33 @@ fun NotaNavShell(
             navController.openNoteEditor(target)
         } else {
             pendingInsertStore.clearIf(record.id)
+        }
+    }
+    // v1.0.1: a reminder draft staged before an external detour
+    // (tone picker, settings screen) routes the user back INTO
+    // its note once the shell is composed again — on v1.0.0 an
+    // App Lock re-lock during the detour landed the user on the
+    // notes list with the half-set reminder gone. Same shape as
+    // the picker-insert resumer above: once per record per
+    // unlock, never when already inside the note (the editor
+    // consumes the record itself and reopens the dialog), and a
+    // record from another account or for a deleted note is
+    // retired, not routed.
+    val pendingReminder by pendingReminderStore.state.collectAsState()
+    val reminderResumer = remember { PendingReminderResumer() }
+    LaunchedEffect(isLocked, pendingReminder, currentAccountId, currentNoteId) {
+        val record = pendingReminder ?: return@LaunchedEffect
+        if (!isLocked && record.accountId != currentAccountId) {
+            pendingReminderStore.clearIf(record.id)
+            return@LaunchedEffect
+        }
+        val target = reminderResumer.onState(
+            isLocked, record, currentAccountId, currentNoteId,
+        ) ?: return@LaunchedEffect
+        if (noteRepository.getById(target) != null) {
+            navController.openNoteEditor(target)
+        } else {
+            pendingReminderStore.clearIf(record.id)
         }
     }
     // Phase 5.1: a reminder notification tap parks its note id in

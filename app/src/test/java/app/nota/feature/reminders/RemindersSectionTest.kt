@@ -1,17 +1,27 @@
 package app.nota.feature.reminders
 
 import android.Manifest
+import android.media.RingtoneManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import app.nota.data.db.ReminderEntity
+import app.nota.data.reminders.AlarmToneMode
+import app.nota.data.reminders.PendingReminderRecord
 import app.nota.data.reminders.ReminderAlertType
 import app.nota.data.reminders.ReminderRepeat
 import app.nota.data.reminders.ReminderRepository
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -31,6 +41,11 @@ import org.robolectric.annotation.GraphicsMode
  * it is the closest registered seam for the dialog (the dialog has
  * no test class of its own and CI enumerates classes), so it runs
  * under Robolectric like the repository tests.
+ *
+ * v1.0.1: the dialog's detour-survival pins live here too — a
+ * restored draft seeds every field, a tone pick delivered through
+ * ReminderTonePickStore is applied while composed, and tapping
+ * "Choose tone…" stages the draft BEFORE the picker launches.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -158,5 +173,130 @@ class RemindersSectionTest {
             )
         }
         composeRule.onNodeWithText("Weekly").assertIsSelected()
+    }
+
+    // --- v1.0.1: detour survival -----------------------------------
+
+    private fun phoneAlarmEntity() = ReminderEntity(
+        id = "r-alarm",
+        noteId = "note-1",
+        triggerAt = System.currentTimeMillis() + 3_600_000L,
+        repeatRule = null,
+        enabled = true,
+        createdAt = 1L,
+        alertType = ReminderAlertType.PHONE_ALARM,
+    )
+
+    @Test
+    fun dialogRestoredDraftSeedsEveryField() {
+        val date = LocalDate.of(2027, 1, 15)
+        val draft = PendingReminderRecord(
+            id = "draft-1",
+            accountId = "guest",
+            noteId = "note-1",
+            alertType = ReminderAlertType.PHONE_ALARM,
+            dateMillis = date.atStartOfDay(ZoneOffset.UTC)
+                .toInstant().toEpochMilli(),
+            hour = 7,
+            minute = 30,
+            repeatChoice = "WEEKLY",
+            toneMode = AlarmToneMode.SYSTEM,
+            stagedAtMillis = 1L,
+        )
+        composeRule.setContent {
+            ReminderDialog(
+                noteTitle = "Dentist",
+                existing = null,
+                onDismiss = {},
+                onSave = { _, _, _, _ -> },
+                onRemove = null,
+                noteId = "note-1",
+                accountId = "guest",
+                restoredDraft = draft,
+            )
+        }
+        // The draft's repeat choice is pre-selected…
+        composeRule.onNodeWithText("Weekly").assertIsSelected()
+        // …the draft's alert style brings the tone section up…
+        composeRule.onNodeWithText("Alarm sound").assertExists()
+        // …and the date + time buttons carry the draft's picks.
+        val expectedTime = LocalTime.of(7, 30).format(
+            DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()),
+        )
+        composeRule.onNodeWithText(expectedTime).assertExists()
+        val expectedDate = date.format(
+            DateTimeFormatter.ofPattern("EEE, d MMM yyyy", Locale.getDefault()),
+        )
+        composeRule.onNodeWithText(expectedDate).assertExists()
+    }
+
+    @Test
+    fun dialogAppliesTonePickDeliveredWhileComposed() {
+        ReminderTonePickStore.takeOutcome()
+        composeRule.setContent {
+            ReminderDialog(
+                noteTitle = "Dentist",
+                existing = phoneAlarmEntity(),
+                onDismiss = {},
+                onSave = { _, _, _, _ -> },
+                onRemove = null,
+                noteId = "note-1",
+                accountId = "guest",
+            )
+        }
+        composeRule.onNodeWithText("System default").assertExists()
+        // The activity-level handler delivers the pick into the
+        // slot; the composed dialog must apply it.
+        ReminderTonePickStore.deliver(
+            ReminderTonePickStore.Outcome.RingtonePicked(
+                noteId = "note-1",
+                deliveredAtMillis = System.currentTimeMillis(),
+                uri = "content://media/internal/audio/media/7",
+                displayName = "Sunrise Bell",
+            ),
+        )
+        composeRule.waitUntilExactlyOneExists(
+            hasText("Sunrise Bell"), 5_000,
+        )
+        // The outcome was consumed exactly once.
+        assertNull(ReminderTonePickStore.takeOutcome())
+    }
+
+    @Test
+    fun dialogStagesDraftBeforeLaunchingTheTonePicker() {
+        var launchedIntent: android.content.Intent? = null
+        var staged: PendingReminderRecord? = null
+        ReminderTonePickStore.ringtoneLauncher = { launchedIntent = it }
+        try {
+            composeRule.setContent {
+                ReminderDialog(
+                    noteTitle = "Dentist",
+                    existing = phoneAlarmEntity(),
+                    onDismiss = {},
+                    onSave = { _, _, _, _ -> },
+                    onRemove = null,
+                    noteId = "note-7",
+                    accountId = "guest",
+                    onStageDraft = { staged = it },
+                )
+            }
+            composeRule.onNodeWithText("Daily").performClick()
+            composeRule.onNodeWithText("Choose tone…").performClick()
+
+            assertNotNull(launchedIntent)
+            assertEquals(
+                RingtoneManager.ACTION_RINGTONE_PICKER,
+                launchedIntent?.action,
+            )
+            // The draft was staged BEFORE the launch, carrying the
+            // dialog's live values (the Daily chip tap included).
+            assertNotNull(staged)
+            assertEquals("note-7", staged?.noteId)
+            assertEquals("guest", staged?.accountId)
+            assertEquals(ReminderAlertType.PHONE_ALARM, staged?.alertType)
+            assertEquals("DAILY", staged?.repeatChoice)
+        } finally {
+            ReminderTonePickStore.ringtoneLauncher = null
+        }
     }
 }

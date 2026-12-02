@@ -265,6 +265,11 @@ jobs:
   # Robolectric suite). No other shard's list changes; b4
   # stays a single fork, so no fork composition shifts
   # anywhere.)
+  # (Reminder detour fix, v1.0.1: the partition grows to 131
+  # classes — test-fast-a2 +2 (the pending-reminder draft store
+  # Robolectric suite; the pure-JVM pending-reminder resumer
+  # suite). The dialog's own pins extend RemindersSectionTest
+  # in place (fast-a), so no other shard's list changes.)
   test-fast-a:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -552,10 +557,11 @@ jobs:
           fi
           rm -rf app/build/reports/tests app/build/test-results
 
-      # Shard splits 2 (2026-11-28): the other 36 of shard
-      # A's 73 classes — see the partition comment above
-      # test-fast-a. List order is the pre-split order.
-      - name: Run fast unit tests (shard A2, 36 classes)
+      # Shard splits 2 (2026-11-28): the other half of shard
+      # A's classes (36 at the split; 38 since v1.0.1) — see
+      # the partition comment above test-fast-a. List order is
+      # the pre-split order.
+      - name: Run fast unit tests (shard A2, 38 classes)
         run: |
           ./gradlew -PnotaTestShard=fast :app:testDebugUnitTest \
             --tests "app.nota.data.DatabaseNamingTest" \
@@ -594,6 +600,8 @@ jobs:
             --tests "app.nota.feature.export.NoteExportFilenameTest" \
             --tests "app.nota.feature.spike.HtmlRoundTripProbeTest" \
             --tests "app.nota.data.repository.WritingStatsCalculatorTest" \
+            --tests "app.nota.data.reminders.PendingReminderStoreTest" \
+            --tests "app.nota.feature.reminders.PendingReminderResumerTest" \
             --stacktrace
 
       - name: Upload fast-shard-A2 test reports
