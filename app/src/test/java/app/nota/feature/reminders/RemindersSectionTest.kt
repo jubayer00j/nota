@@ -470,4 +470,47 @@ class RemindersSectionTest {
             ReminderTonePickStore.ringtoneLauncher = null
         }
     }
+
+    /**
+     * Codex PR #73 round 2 (P2): a staged draft must not go
+     * stale behind the live dialog. The exact-alarm Settings
+     * trip stages a snapshot but has no result to consume — if
+     * it returns without a re-lock, the dialog session
+     * continues, and a later re-lock would restore whatever the
+     * store holds. Modelled here with the tone detour's stage
+     * and a swallowed launch (no outcome ever arrives): after
+     * staging, a further edit must REFRESH the staged record.
+     * On the pre-fix code the record still carried the
+     * pre-edit values and this pin failed.
+     */
+    @Config(qualifiers = "h1024dp")
+    @Test
+    fun dialogRefreshesStagedDraftAsEditsContinue() {
+        var staged: PendingReminderRecord? = null
+        ReminderTonePickStore.ringtoneLauncher = { }
+        try {
+            composeRule.setContent {
+                ReminderDialog(
+                    noteTitle = "Dentist",
+                    existing = phoneAlarmEntity(),
+                    onDismiss = {},
+                    onSave = { _, _, _, _ -> },
+                    onRemove = null,
+                    noteId = "note-7",
+                    accountId = "guest",
+                    onStageDraft = { staged = it },
+                )
+            }
+            composeRule.onNodeWithText("Choose tone…").performClick()
+            assertNotNull(staged)
+            assertEquals("NONE", staged?.repeatChoice)
+            // The session continues — the repeat changes, and
+            // the outstanding draft follows it.
+            composeRule.onNodeWithText("Daily").performClick()
+            composeRule.waitForIdle()
+            assertEquals("DAILY", staged?.repeatChoice)
+        } finally {
+            ReminderTonePickStore.ringtoneLauncher = null
+        }
+    }
 }

@@ -310,6 +310,37 @@ fun ReminderDialog(
         toneVibrate = toneVibrate,
     )
 
+    // Codex PR #73 round 2 (P2): a staged draft must never go
+    // stale behind the live dialog. The tone detours retire
+    // their draft when the outcome is consumed in place, but
+    // the exact-alarm Settings trip has no result to consume:
+    // if it returns WITHOUT a re-lock, this dialog is still the
+    // live edit session, and values changed afterwards would
+    // otherwise never reach the store — a later re-lock would
+    // then restore the stale snapshot and discard the newer
+    // edits. So staging goes through these wrappers, and while
+    // a draft is outstanding every change to a drafted value
+    // re-stages the snapshot (the refresh Codex asked for).
+    var draftOutstanding by remember { mutableStateOf(false) }
+
+    fun stageDraft() {
+        onStageDraft(currentDraft())
+        draftOutstanding = true
+    }
+
+    fun retireDraft() {
+        draftOutstanding = false
+        onClearDraft()
+    }
+
+    LaunchedEffect(
+        alertType, datePickerState.selectedDateMillis, pickedHour,
+        pickedMinute, repeatChoice, customDays, toneMode, toneUri,
+        toneName, toneVibrate,
+    ) {
+        if (draftOutstanding) onStageDraft(currentDraft())
+    }
+
     // The tone pickers are launched through ReminderTonePickStore
     // (activity-level launchers in MainActivity), NOT through a
     // dialog-owned rememberLauncherForActivityResult: an App Lock
@@ -371,7 +402,7 @@ fun ReminderDialog(
             }
             // The detour completed in place — the staged draft
             // has done its job.
-            onClearDraft()
+            retireDraft()
         }
     }
 
@@ -807,20 +838,20 @@ fun ReminderDialog(
                                 // Lock re-lock in the picker must
                                 // not be able to take the edit or
                                 // the pick with it.
-                                onStageDraft(currentDraft())
+                                stageDraft()
                                 if (!ReminderTonePickStore.launchRingtonePicker(
                                         noteId, pickerIntent,
                                     )
                                 ) {
-                                    onClearDraft()
+                                    retireDraft()
                                 }
                             },
                         ) { Text("Choose tone…") }
                         TextButton(
                             onClick = {
-                                onStageDraft(currentDraft())
+                                stageDraft()
                                 if (!ReminderTonePickStore.launchCustomFilePicker(noteId)) {
-                                    onClearDraft()
+                                    retireDraft()
                                 }
                             },
                         ) { Text("Custom file…") }
@@ -909,14 +940,18 @@ fun ReminderDialog(
                             // v1.0.1: the Settings trip is an
                             // external detour too — stage the
                             // draft so a re-lock on the way back
-                            // reopens this dialog intact.
-                            onStageDraft(currentDraft())
+                            // reopens this dialog intact. The
+                            // trip has no result to consume, so
+                            // the draft stays outstanding and is
+                            // refreshed as edits continue (see
+                            // stageDraft / the refresh effect).
+                            stageDraft()
                             val opened = runCatching {
                                 context.startActivity(
                                     ReminderPermissions.exactAlarmSettingsIntent(context),
                                 )
                             }.isSuccess
-                            if (!opened) onClearDraft()
+                            if (!opened) retireDraft()
                         },
                     ) { Text("Allow exact alarms") }
                 }
