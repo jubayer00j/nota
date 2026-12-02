@@ -86,7 +86,7 @@ object ReminderTonePickStore {
     /** The note the in-flight pick belongs to, stamped onto the
      *  outcome by MainActivity's result handlers. */
     @Volatile
-    private var pendingNoteId: String? = null
+    private var inFlightNoteId: String? = null
 
     private val _outcome = MutableStateFlow<Outcome?>(null)
     val outcome: StateFlow<Outcome?> = _outcome.asStateFlow()
@@ -99,17 +99,17 @@ object ReminderTonePickStore {
      */
     fun launchRingtonePicker(noteId: String, intent: Intent): Boolean {
         val launcher = ringtoneLauncher ?: return false
-        pendingNoteId = noteId
+        inFlightNoteId = noteId
         return runCatching {
             launcher(intent)
             true
         }.getOrDefault(false)
     }
 
-    /** Same hand-off for the audio-file picker (audio/* only). */
+    /** Same hand-off for the audio-file picker (audio only). */
     fun launchCustomFilePicker(noteId: String): Boolean {
         val launcher = customFileLauncher ?: return false
-        pendingNoteId = noteId
+        inFlightNoteId = noteId
         return runCatching {
             launcher(arrayOf("audio/*"))
             true
@@ -117,7 +117,7 @@ object ReminderTonePickStore {
     }
 
     /** The note the in-flight pick was launched for, if any. */
-    fun pendingNoteId(): String? = pendingNoteId
+    fun pendingNoteId(): String? = inFlightNoteId
 
     /** Called by MainActivity's result handlers. A newer delivery
      *  replaces an unconsumed older one — at most one pick is
