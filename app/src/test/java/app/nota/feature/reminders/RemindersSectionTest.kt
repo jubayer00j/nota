@@ -7,7 +7,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import app.nota.data.db.ReminderEntity
 import app.nota.data.reminders.AlarmToneMode
 import app.nota.data.reminders.PendingReminderRecord
@@ -261,6 +260,12 @@ class RemindersSectionTest {
         assertNull(ReminderTonePickStore.takeOutcome())
     }
 
+    // Robolectric's default window (470dp tall) clips this
+    // dialog: the tone buttons land below the window's edge,
+    // where an injected click goes nowhere (the content has no
+    // scrollable ancestor to rescue it). A device-height window
+    // — the J7's screen is far taller — shows the whole dialog.
+    @Config(qualifiers = "h1024dp")
     @Test
     fun dialogStagesDraftBeforeLaunchingTheTonePicker() {
         var launchedIntent: android.content.Intent? = null
@@ -280,12 +285,7 @@ class RemindersSectionTest {
                 )
             }
             composeRule.onNodeWithText("Daily").performClick()
-            // The tone buttons sit deep in the dialog's scrollable
-            // content — below the fold at Robolectric's display
-            // size, where a bare performClick never lands.
-            composeRule.onNodeWithText("Choose tone…")
-                .performScrollTo()
-                .performClick()
+            composeRule.onNodeWithText("Choose tone…").performClick()
 
             assertNotNull(launchedIntent)
             assertEquals(
