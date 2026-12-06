@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <code>app.nota.notes</code> · Android 8.0+ (API 26) · Version 1.0.0 · See <a href="CHANGELOG.md">CHANGELOG.md</a> for the full history
+  <code>app.nota.notes</code> · Android 8.0+ (API 26) · Version 1.0.1 · See <a href="CHANGELOG.md">CHANGELOG.md</a> for the full history
 </p>
 
 ---
